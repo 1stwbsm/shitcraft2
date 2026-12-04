@@ -1,0 +1,13 @@
+/build/
+/out/
+/.cache/
+/saves/
+/config/user.ini
+*.o
+*.a
+*.so
+*.exe
+*.pdb
+compile_commands.json
+.claude/settings.local.json
+.claude/worktrees/
