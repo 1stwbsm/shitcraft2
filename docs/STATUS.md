@@ -3,7 +3,7 @@
 Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 
 **Current milestone:** 1 — Skeleton (in progress)
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 
 ## Milestones
 
@@ -11,11 +11,11 @@ Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 |---|---|---|---|---|
 | 0 | Architecture, contracts, agents, budgets, status | Lead | ✅ Done | self-check: all `include/sc/*.h` compile standalone with `-std=c17 -Wall -Wextra -Wpedantic -Werror` |
 | 1 | Skeleton: CMake, window, GL, input, timestep, log, console, allocators, jobs, ECS, events | engine-core | 🟡 Delegated | — / — / n/a / n/a |
-| 1b | artgen tooling bootstrap (parallel with 1) | procedural-art | ⏸ Queued (after M1 build system exists) | |
-| 2 | Voxel core | world-gen, voxel-mesher | ⏸ | |
+| 1b | artgen tooling bootstrap (parallel with 1) | procedural-art | 🟡 Delegated | |
+| 2 | Voxel core | world-gen, voxel-mesher | 🟡 Data core + CPU mesher delegated (pre-M1, against contracts) | |
 | 3 | World gen | world-gen | ⏸ | |
 | 4 | Renderer v1 | render-graphics | ⏸ | |
-| 5 | Player & physics | physics | ⏸ | |
+| 5 | Player & physics | physics | 🟡 Foundations delegated (pre-M1, against contracts) | |
 | 6 | Rigs & ragdolls | ragdoll-animation | ⏸ | |
 | 7 | Animals | creatures-ai, procedural-art, gameplay-systems | ⏸ | |
 | 8 | Guns | weapons-combat, audio | ⏸ | |
@@ -29,15 +29,24 @@ Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 
 ## Active tasks
 
+Parallel policy: modules depending only on `core` + contract headers start before M1 merges,
+in their own worktrees, testing against a test-only `core_shim.c`; the Lead swaps the shims for
+real `sc_core` and wires module CMakeLists into the root at integration.
+
 | Task | Owner | Branch | Status | Blockers | Last review |
 |---|---|---|---|---|---|
-| M1 skeleton | engine-core | `m1/engine-core/skeleton` | Delegated | Toolchain: no `cmake`, no SDL3/X11/Wayland dev headers on the dev box; no passwordless sudo. User asked to install packages (see below). | — |
+| M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | In progress | — | — |
+| M1b artgen PBR texture tool + 10 materials | procedural-art | `m1b/procedural-art/artgen` | In progress | — | — |
+| M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | In progress | — | — |
+| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | In progress | — | — |
+| M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | In progress | — | — |
+| Renderer v1 / QA harness | render-graphics / qa-tester | — | Queued: start when M1 merges (need GL context / `tests/` harness) | M1 | — |
 
 ## Blockers
 
 | Id | Description | Owner | Raised |
 |---|---|---|---|
-| B-001 | Dev machine lacks `cmake`, `ninja`, `pkg-config`, `libsdl3-dev` (only SDL2 runtime present). Needs `sudo apt-get install -y cmake ninja-build pkg-config libsdl3-dev` (Debian 13). | User | 2026-12-03 |
+| ~~B-001~~ ✅ resolved 2026-12-04 (user installed toolchain) | Dev machine lacked `cmake`, `ninja`, `pkg-config`, `libsdl3-dev` (only SDL2 runtime present). Needs `sudo apt-get install -y cmake ninja-build pkg-config libsdl3-dev` (Debian 13). | User | 2026-12-03 |
 
 ## Agent roster & splits
 
