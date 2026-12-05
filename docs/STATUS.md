@@ -38,7 +38,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Delivered (CMake debug 11/11, TSan 7/7, GL 4.6 window); in review + QA | — | code-reviewer + qa-tester running |
 | M1b artgen PBR texture tool + 10 materials | procedural-art | `m1b/procedural-art/artgen` | In progress | — | — |
 | M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | In progress | — | — |
-| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | In progress | — | — |
+| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | Delivered (583 checks, exact vs naive; terrain 0.15–0.22 ms/section); in review | — | code-reviewer running |
 | M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | In progress | — | — |
 | M4a RHI (GL 4.6 DSA), shader hot-reload, deferred PBR skeleton, auto-exposure, AgX | render-graphics | `m4/render-graphics/rhi` (based on M1 branch) | In progress | Rebase after M1 merge | — |
 
@@ -47,6 +47,12 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | Id | Description | Owner | Raised |
 |---|---|---|---|
 | ~~B-001~~ ✅ resolved 2026-12-04 (user installed toolchain) | Dev machine lacked `cmake`, `ninja`, `pkg-config`, `libsdl3-dev` (only SDL2 runtime present). Needs `sudo apt-get install -y cmake ninja-build pkg-config libsdl3-dev` (Debian 13). | User | 2026-12-03 |
+
+## Budget exceptions
+
+| Id | System | Exception | Reason | Follow-up |
+|---|---|---|---|---|
+| BE-001 | voxel-mesher | Synthetic worst-case sections (checkerboard / 50 % noise) mesh in 1.6–3.3 ms vs 1.0 ms budget | Worker-thread only (no main-thread hitch); generated terrain 0.15–0.22 ms | Per-row SIMD key build / isolated-face fast path, before M10 (explosion debris fields) |
 
 ## Agent roster & splits
 
@@ -58,6 +64,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 |---|---|---|---|---|
 | — | all | Initial contracts v1 | 1 | 2026-12-03 |
 | 0002 | sc_ecs (impl) | ECS chunk size 16 KiB → 64 KiB — **approved** (1.20× vs 1.5× budget at ≤~12 MB extra; beats a standing budget exception) | — | 2026-12-05 |
+| 0004 | sc_world v2 | `sc_world_snapshot_get_light`, `sc_world_snapshot_copy_box` — **approved & applied** (additive); world-gen implements, mesher consumes | 2 | 2026-12-05 |
 | 0001, 0003 | sc_core / sc_platform | Lifecycle/headless APIs; atomic profile-scope ids — pending review opinion | — | 2026-12-05 |
 
 ## Review records

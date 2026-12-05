@@ -13,7 +13,7 @@
 
 #include "sc_types.h"
 
-#define SC_WORLD_API_VERSION 1
+#define SC_WORLD_API_VERSION 2
 
 #define SC_SECTION_SIZE      32
 #define SC_SECTION_SHIFT     5
@@ -106,6 +106,12 @@ typedef struct sc_world_snapshot sc_world_snapshot;
 sc_world_snapshot *sc_world_snapshot_acquire(sc_ivec3 min, sc_ivec3 max);   /* main */
 void               sc_world_snapshot_release(sc_world_snapshot *s);         /* any */
 sc_block_id        sc_world_snapshot_get(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z);
+/* v2 (proposal 0004): light (hi nibble sky, lo block) and bulk dense copy. Any thread.
+ * copy_box copies [min, min+size) x-fastest, then z, then y; either output may be NULL.
+ * Cells outside the snapshot read as air / light 0xF0. */
+uint8_t            sc_world_snapshot_get_light(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z);
+void               sc_world_snapshot_copy_box(const sc_world_snapshot *s, sc_ivec3 min, sc_ivec3 size,
+                                              sc_block_id *out_ids, uint8_t *out_light);
 
 /* ---------------- batched edits (explosions, nukes, structures) --------------------- */
 typedef enum sc_edit_flags {
