@@ -126,6 +126,12 @@ float    sc_rng_f01(sc_rng *r);                       /* [0,1) */
 float    sc_rng_range(sc_rng *r, float lo, float hi);
 uint64_t sc_hash64(uint64_t x);                       /* splitmix64 finaliser, pure */
 uint64_t sc_hash_coords(uint64_t seed, int32_t x, int32_t y, int32_t z);   /* pure, for world gen */
+/* PINNED (proposal 0005): world seeds depend on these exact formulas; never change them.
+ *   sc_hash64: splitmix64 finaliser (x^=x>>30; x*=0xBF58476D1CE4E5B9; x^=x>>27;
+ *              x*=0x94D049BB133111EB; x^=x>>31).
+ *   sc_hash_coords: h=H(seed^0x9E3779B97F4A7C15); h=H(h^(u32)x); h=H(h^((u64)(u32)y<<21));
+ *              h=H(h^((u64)(u32)z<<42)).
+ *   Test vector: sc_hash_coords(1,2,3,4) == 0xC440C45BE25B0D13. */
 
 /* =================================== Cvars ========================================= */
 /* Typed configuration variables. Persisted ones (SC_CVAR_ARCHIVE) save to config/user.ini.

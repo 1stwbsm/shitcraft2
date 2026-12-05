@@ -3,7 +3,8 @@
  *
  * Owner: Lead (contract) / world-gen (src/world/), voxel-mesher (src/world/mesh*).
  * Thread-safety:
- *   - sc_world_get_block / raycast: main thread, or any thread holding an sc_world_snapshot.
+ *   - sc_world_get_block / get_light / raycast: MAIN THREAD ONLY (main-thread lookup cache).
+ *     Worker threads read through an sc_world_snapshot.
  *   - sc_world_set_block: main thread only (immediate, for player edits in GAMEPLAY phase).
  *   - sc_world_edit_batch_*: any thread; committed on main in SC_PHASE_WORLD_COMMIT.
  *   - Registry: written at startup only; read-only (any thread) afterwards.
@@ -13,7 +14,7 @@
 
 #include "sc_types.h"
 
-#define SC_WORLD_API_VERSION 2
+#define SC_WORLD_API_VERSION 3
 
 #define SC_SECTION_SIZE      32
 #define SC_SECTION_SHIFT     5
@@ -73,6 +74,7 @@ typedef struct sc_block_def {
 /* Registry: populated by world-gen at startup from assets/data/blocks.ini. */
 sc_block_id         sc_block_register(const sc_block_def *def);
 const sc_block_def *sc_block_get(sc_block_id id);
+#define SC_BLOCK_INVALID ((sc_block_id)0xFFFF)   /* v3: returned by sc_block_find on a miss */
 sc_block_id         sc_block_find(const char *name);
 uint32_t            sc_block_count(void);
 
@@ -149,6 +151,7 @@ void sc_world_fluid_wake(sc_ivec3 pos);
 /* Mesher interface (world -> voxel-mesher): section dirty notifications. */
 typedef void (*sc_section_dirty_fn)(sc_ivec3 section_coord, void *user);
 void sc_world_on_section_dirty(sc_section_dirty_fn fn, void *user);
+void sc_world_off_section_dirty(sc_section_dirty_fn fn, void *user);   /* v3: unsubscribe */
 
 /* Biome ids (world-gen owns the table; names original). */
 typedef enum sc_biome {
