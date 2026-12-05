@@ -3,7 +3,7 @@
 Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 
 **Current milestone:** 1 — Skeleton (in progress)
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-05
 
 ## Milestones
 
@@ -14,7 +14,7 @@ Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 | 1b | artgen tooling bootstrap (parallel with 1) | procedural-art | 🟡 Delegated | |
 | 2 | Voxel core | world-gen, voxel-mesher | 🟡 Data core + CPU mesher delegated (pre-M1, against contracts) | |
 | 3 | World gen | world-gen | ⏸ | |
-| 4 | Renderer v1 | render-graphics | ⏸ | |
+| 4 | Renderer v1 | render-graphics | 🟡 RHI + deferred skeleton delegated | |
 | 5 | Player & physics | physics | 🟡 Foundations delegated (pre-M1, against contracts) | |
 | 6 | Rigs & ragdolls | ragdoll-animation | ⏸ | |
 | 7 | Animals | creatures-ai, procedural-art, gameplay-systems | ⏸ | |
@@ -35,12 +35,12 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 
 | Task | Owner | Branch | Status | Blockers | Last review |
 |---|---|---|---|---|---|
-| M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | In progress | — | — |
+| M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Delivered (CMake debug 11/11, TSan 7/7, GL 4.6 window); in review + QA | — | code-reviewer + qa-tester running |
 | M1b artgen PBR texture tool + 10 materials | procedural-art | `m1b/procedural-art/artgen` | In progress | — | — |
 | M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | In progress | — | — |
 | M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | In progress | — | — |
 | M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | In progress | — | — |
-| Renderer v1 / QA harness | render-graphics / qa-tester | — | Queued: start when M1 merges (need GL context / `tests/` harness) | M1 | — |
+| M4a RHI (GL 4.6 DSA), shader hot-reload, deferred PBR skeleton, auto-exposure, AgX | render-graphics | `m4/render-graphics/rhi` (based on M1 branch) | In progress | Rebase after M1 merge | — |
 
 ## Blockers
 
@@ -57,6 +57,8 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | # | Header | Change | Version | Date |
 |---|---|---|---|---|
 | — | all | Initial contracts v1 | 1 | 2026-12-03 |
+| 0002 | sc_ecs (impl) | ECS chunk size 16 KiB → 64 KiB — **approved** (1.20× vs 1.5× budget at ≤~12 MB extra; beats a standing budget exception) | — | 2026-12-05 |
+| 0001, 0003 | sc_core / sc_platform | Lifecycle/headless APIs; atomic profile-scope ids — pending review opinion | — | 2026-12-05 |
 
 ## Review records
 
