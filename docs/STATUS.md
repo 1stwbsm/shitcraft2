@@ -3,7 +3,7 @@
 Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 
 **Current milestone:** 1 — Skeleton (in progress)
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-05 (repo public: github.com/1stwbsm/shitcraft2, GPL-3.0)
 
 ## Milestones
 
@@ -35,10 +35,10 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 
 | Task | Owner | Branch | Status | Blockers | Last review |
 |---|---|---|---|---|---|
-| M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Delivered (CMake debug 11/11, TSan 7/7, GL 4.6 window); in review + QA | — | code-reviewer + qa-tester running |
-| M1b artgen PBR texture tool + 10 materials | procedural-art | `m1b/procedural-art/artgen` | In progress | — | — |
-| M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | Delivered (4172 checks; 1 vs 8 worker hash equal; 3.3–4.3k columns/s); implementing contract v3 + hash pin before review | — | — |
-| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | Delivered (583 checks, exact vs naive; terrain 0.15–0.22 ms/section); in review | — | code-reviewer running |
+| M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Fixing review findings; QA running | — | CHANGES REQUIRED: BLOCKING ECS cmd-buffer race (UAF), + OOB free-list, unbounded cmd indices, stale worker queries, arena overflow, shutdown order, 64 KiB chunks, module CMake helper, MSVC align |
+| M1b artgen PBR texture tool + 11 materials | procedural-art | `m1b/procedural-art/artgen` | Delivered (4/4 tests, byte-deterministic, 3.4 s/set; self-rated 6–7/10) | — | code review + independent visual critique running |
+| M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | Delivered + v3/hash follow-up (4381 checks; golden 0xac2d4c73dcd2a9c5) | — | code review running |
+| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | Fixing review findings | — | CHANGES REQUIRED: BLOCKING worst case is 196 608 quads/stream (doc said 98 304), + buffer shrink, adopt copy_box, registry coverage |
 | M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | In progress | — | — |
 | M4a RHI (GL 4.6 DSA), shader hot-reload, deferred PBR skeleton, auto-exposure, AgX | render-graphics | `m4/render-graphics/rhi` (based on M1 branch) | In progress | Rebase after M1 merge | — |
 
@@ -52,7 +52,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 
 | Id | System | Exception | Reason | Follow-up |
 |---|---|---|---|---|
-| BE-001 | voxel-mesher | Synthetic worst-case sections (checkerboard / 50 % noise) mesh in 1.6–3.3 ms vs 1.0 ms budget | Worker-thread only (no main-thread hitch); generated terrain 0.15–0.22 ms | Per-row SIMD key build / isolated-face fast path, before M10 (explosion debris fields) |
+| BE-001 | voxel-mesher | Synthetic worst-case sections mesh in 1.6–3.3 ms (stone checkerboard) up to 9.2 ms (two-cutout checkerboard + light, 196 608 quads) vs 1.0 ms budget | Worker-thread only (no main-thread hitch); generated terrain 0.15–0.22 ms | Per-row SIMD key build / isolated-face fast path, before M10 (explosion debris fields) |
 
 ## Agent roster & splits
 
@@ -66,7 +66,8 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | 0002 | sc_ecs (impl) | ECS chunk size 16 KiB → 64 KiB — **approved** (1.20× vs 1.5× budget at ≤~12 MB extra; beats a standing budget exception) | — | 2026-12-05 |
 | 0004 | sc_world v2 | `sc_world_snapshot_get_light`, `sc_world_snapshot_copy_box` — **approved & applied** (additive); world-gen implements, mesher consumes | 2 | 2026-12-05 |
 | 0005 | sc_core / sc_world v3 | Pin `sc_hash_coords` to core impl (vector 0xC440C45BE25B0D13; world-gen shim differed); `SC_BLOCK_INVALID`; dirty unsubscribe; get_block main-thread-only — **approved & applied** | 3 | 2026-12-05 |
-| 0001, 0003 | sc_core / sc_platform | Lifecycle/headless APIs; atomic profile-scope ids — pending review opinion | — | 2026-12-05 |
+| 0001 | sc_core / sc_platform | Approved in part: promote prof stats/overlay, cvar iteration, text capture, quit request, platform_init_ex; core init/shutdown stay private. Header edit at M1 merge | — | 2026-12-05 |
+| 0003 | sc_core | Approved with changes: static site struct + out-of-line `sc_prof_begin_site`; add SCOPE_BEGIN/END(var). Header edit at M1 merge | — | 2026-12-05 |
 
 ## Review records
 
