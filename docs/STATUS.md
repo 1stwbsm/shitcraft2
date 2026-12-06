@@ -36,10 +36,10 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | Task | Owner | Branch | Status | Blockers | Last review |
 |---|---|---|---|---|---|
 | M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Fixing review findings; QA running | — | CHANGES REQUIRED: BLOCKING ECS cmd-buffer race (UAF), + OOB free-list, unbounded cmd indices, stale worker queries, arena overflow, shutdown order, 64 KiB chunks, module CMake helper, MSVC align |
-| M1b artgen PBR texture tool + 11 materials | procedural-art | `m1b/procedural-art/artgen` | Delivered (4/4 tests, byte-deterministic, 3.4 s/set; self-rated 6–7/10) | — | code review + independent visual critique running |
+| M1b artgen PBR texture tool + 11 materials | procedural-art | `m1b/procedural-art/artgen` | Delivered; art rework queued (sent with code-review fixes) | — | Visual critique **3.5/10**: tiling landmarks, height not source of truth, baked AO, flat roughness; planks + grass_side too close to an existing game's look; leaves black-alpha bug. Code review running |
 | M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | Delivered + v3/hash follow-up (4381 checks; golden 0xac2d4c73dcd2a9c5) | — | code review running |
 | M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | Fixing review findings | — | CHANGES REQUIRED: BLOCKING worst case is 196 608 quads/stream (doc said 98 304), + buffer shrink, adopt copy_box, registry coverage |
-| M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | In progress | — | — |
+| M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | Delivered (389 checks, 0 tunnelling at 300 m/s, SSE≡scalar hash); in review | Box-vs-voxel contacts 3.7–4.5 ms for 2000 awake debris (M5b: sleeping, manifold reuse, mask_bits) | code review running |
 | M4a RHI (GL 4.6 DSA), shader hot-reload, deferred PBR skeleton, auto-exposure, AgX | render-graphics | `m4/render-graphics/rhi` (based on M1 branch) | In progress | Rebase after M1 merge | — |
 
 ## Blockers
@@ -66,6 +66,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | 0002 | sc_ecs (impl) | ECS chunk size 16 KiB → 64 KiB — **approved** (1.20× vs 1.5× budget at ≤~12 MB extra; beats a standing budget exception) | — | 2026-12-05 |
 | 0004 | sc_world v2 | `sc_world_snapshot_get_light`, `sc_world_snapshot_copy_box` — **approved & applied** (additive); world-gen implements, mesher consumes | 2 | 2026-12-05 |
 | 0005 | sc_core / sc_world v3 | Pin `sc_hash_coords` to core impl (vector 0xC440C45BE25B0D13; world-gen shim differed); `SC_BLOCK_INVALID`; dirty unsubscribe; get_block main-thread-only — **approved & applied** | 3 | 2026-12-05 |
+| 0006 | sc_physics v2 / sc_world v4 | Capsule/box sweeps, debug-draw callback; `snapshot_mask_bits` (bit order changed to x,z,y) — **approved & applied** | 4 | 2026-12-05 |
 | 0001 | sc_core / sc_platform | Approved in part: promote prof stats/overlay, cvar iteration, text capture, quit request, platform_init_ex; core init/shutdown stay private. Header edit at M1 merge | — | 2026-12-05 |
 | 0003 | sc_core | Approved with changes: static site struct + out-of-line `sc_prof_begin_site`; add SCOPE_BEGIN/END(var). Header edit at M1 merge | — | 2026-12-05 |
 
