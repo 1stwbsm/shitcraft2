@@ -96,4 +96,4 @@ gore 3), `bench_nuke_strategic` (detonation at 600 m, capture 60 s), `bench_farm
 
 | Date | System | Exception | Approved by |
 |---|---|---|---|
-| — | — | — | — |
+| 2026-12-05 | voxel-mesher (BE-001) | Synthetic worst-case sections exceed the 1.0 ms/section meshing budget: stone checkerboard ~2.3–4.8 ms; two-cutout / two-glass checkerboard + light (196 608 quads/stream) ~9–14 ms (load-dependent). Worker-thread only, never on main; generated terrain 0.15–0.25 ms mean, p99 < 0.6 ms. Follow-up before M10: per-row SIMD key build, non-temporal emit, split pathological sections across two jobs. | Lead |

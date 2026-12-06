@@ -38,7 +38,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 | M1 skeleton (resumed; WIP recovered as db734dd) | engine-core | `m1/engine-core/skeleton` | Fixing review findings; QA running | — | CHANGES REQUIRED: BLOCKING ECS cmd-buffer race (UAF), + OOB free-list, unbounded cmd indices, stale worker queries, arena overflow, shutdown order, 64 KiB chunks, module CMake helper, MSVC align |
 | M1b artgen PBR texture tool + 11 materials | procedural-art | `m1b/procedural-art/artgen` | Code fixes + art rework round 2 in progress | — | Visual critique **3.5/10**: tiling landmarks, height not source of truth, baked AO, flat roughness; planks + grass_side too close to an existing game's look; leaves black-alpha bug. Code review: CHANGES REQUIRED — BLOCKING OOB write in `ag_normalize_pct` on non-finite recipe values; float-cast UB family (argf/argi accept inf/nan); MSVC C4996 |
 | M2a palette sections, chunk map, streaming, basic terrain, skylight | world-gen | `m2/world-gen/voxel-core` | Fixing review findings (+ v4 mask_bits, v5 column unload) | — | CHANGES REQUIRED: BLOCKING edit-batch commit 90–118 ms on main (per-edit sync skylight BFS, clock checked /256); + dropped edits to unloaded columns, nondeterministic batch order, mesh.cmake hook, raycast bounds/UB, light seams |
-| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | Fixes delivered (668 checks; MAX_QUADS, shrink policy, copy_box gather); in re-review | — | CHANGES REQUIRED: BLOCKING worst case is 196 608 quads/stream (doc said 98 304), + buffer shrink, adopt copy_box, registry coverage |
+| M2b greedy mesher, AO, ≤8B vertex, layers | voxel-mesher | `m2/voxel-mesher/greedy` | **Review APPROVED (with nits)** @ e26e89d; nits in progress; QA/perf at integration with real core | Merge after M1 (needs sc_core) | CHANGES REQUIRED: BLOCKING worst case is 196 608 quads/stream (doc said 98 304), + buffer shrink, adopt copy_box, registry coverage |
 | M5a AABB tree, narrowphase, voxel sweeps, kinematic capsule | physics | `m5/physics/foundations` | Delivered (389 checks, 0 tunnelling at 300 m/s, SSE≡scalar hash); in review | Box-vs-voxel contacts 3.7–4.5 ms for 2000 awake debris (M5b: sleeping, manifold reuse, mask_bits) | code review running |
 | M4a RHI (GL 4.6 DSA), shader hot-reload, deferred PBR skeleton, auto-exposure, AgX | render-graphics | `m4/render-graphics/rhi` (based on M1 branch) | In progress | Rebase after M1 merge | — |
 
@@ -52,7 +52,7 @@ real `sc_core` and wires module CMakeLists into the root at integration.
 
 | Id | System | Exception | Reason | Follow-up |
 |---|---|---|---|---|
-| BE-001 | voxel-mesher | Synthetic worst-case sections mesh in 1.6–3.3 ms (stone checkerboard) up to 9.2 ms (two-cutout checkerboard + light, 196 608 quads) vs 1.0 ms budget | Worker-thread only (no main-thread hitch); generated terrain 0.15–0.22 ms | Per-row SIMD key build / isolated-face fast path, before M10 (explosion debris fields) |
+| BE-001 | voxel-mesher | Synthetic worst-case sections mesh in 1.6–3.3 ms (stone checkerboard) up to ~9–14 ms (two-cutout checkerboard + light, 196 608 quads; load-dependent) vs 1.0 ms budget | Worker-thread only (no main-thread hitch); generated terrain 0.15–0.22 ms | Per-row SIMD key build / non-temporal emit / split pathological sections, before M10 (explosion debris fields). Logged in BUDGETS.md |
 
 ## Agent roster & splits
 
