@@ -14,7 +14,7 @@
 
 #include "sc_types.h"
 
-#define SC_WORLD_API_VERSION 4
+#define SC_WORLD_API_VERSION 5
 
 #define SC_SECTION_SIZE      32
 #define SC_SECTION_SHIFT     5
@@ -157,6 +157,12 @@ void sc_world_fluid_wake(sc_ivec3 pos);
 typedef void (*sc_section_dirty_fn)(sc_ivec3 section_coord, void *user);
 void sc_world_on_section_dirty(sc_section_dirty_fn fn, void *user);
 void sc_world_off_section_dirty(sc_section_dirty_fn fn, void *user);   /* v3: unsubscribe */
+/* v5 (proposal 0007): column unload notification (main thread, before the column's sections
+ * are released). Consumers (mesher) drop GPU meshes for the column; neighbours' border sections
+ * are additionally reported through the section-dirty callback. */
+typedef void (*sc_column_unload_fn)(int32_t cx, int32_t cz, void *user);
+void sc_world_on_column_unload(sc_column_unload_fn fn, void *user);
+void sc_world_off_column_unload(sc_column_unload_fn fn, void *user);
 
 /* Biome ids (world-gen owns the table; names original). */
 typedef enum sc_biome {
