@@ -14,7 +14,7 @@
 
 #include "sc_types.h"
 
-#define SC_WORLD_API_VERSION 3
+#define SC_WORLD_API_VERSION 4
 
 #define SC_SECTION_SIZE      32
 #define SC_SECTION_SHIFT     5
@@ -114,6 +114,11 @@ sc_block_id        sc_world_snapshot_get(const sc_world_snapshot *s, int32_t x, 
 uint8_t            sc_world_snapshot_get_light(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z);
 void               sc_world_snapshot_copy_box(const sc_world_snapshot *s, sc_ivec3 min, sc_ivec3 size,
                                               sc_block_id *out_ids, uint8_t *out_light);
+/* v4 (proposal 0006): one bit per block in [min, max] inclusive, x fastest then z then y (same
+ * order as copy_box), bit set when (sc_block_get(id)->flags & flag_mask) != 0. Returns false if
+ * the region is not covered by the snapshot or out_words is too small. Any thread. */
+bool               sc_world_snapshot_mask_bits(const sc_world_snapshot *s, sc_ivec3 min, sc_ivec3 max,
+                                               uint32_t flag_mask, uint64_t *out_bits, size_t out_words);
 
 /* ---------------- batched edits (explosions, nukes, structures) --------------------- */
 typedef enum sc_edit_flags {

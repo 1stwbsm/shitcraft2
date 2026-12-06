@@ -13,7 +13,7 @@
 #include "sc_ecs.h"
 #include "sc_world.h"
 
-#define SC_PHYSICS_API_VERSION 1
+#define SC_PHYSICS_API_VERSION 2
 
 typedef sc_handle sc_body;
 
@@ -94,6 +94,15 @@ typedef struct sc_phys_hit {
 
 sc_phys_hit sc_physics_raycast(sc_ray ray, float max_dist, uint32_t mask);
 sc_phys_hit sc_physics_sweep_sphere(sc_vec3 from, sc_vec3 to, float radius, uint32_t mask);
+/* v2 (proposal 0006): swept capsule (segment a-b, radius) and oriented box along delta. */
+sc_phys_hit sc_physics_sweep_capsule(sc_vec3 a, sc_vec3 b, float radius, sc_vec3 delta, uint32_t mask);
+sc_phys_hit sc_physics_sweep_box(sc_vec3 center, sc_vec3 half_extents, sc_quat rot, sc_vec3 delta, uint32_t mask);
+
+/* v2: debug draw. Physics calls fn per line when enabled (cvar phys_debug_draw). Main thread,
+ * after sc_physics_step. Colours RGBA8. */
+typedef void (*sc_phys_debug_line_fn)(sc_vec3 a, sc_vec3 b, uint32_t rgba, void *user);
+enum { SC_PHYS_DRAW_AABBS = 1, SC_PHYS_DRAW_CONTACTS = 2, SC_PHYS_DRAW_TREE = 4, SC_PHYS_DRAW_SWEEPS = 8 };
+void sc_physics_set_debug_draw(sc_phys_debug_line_fn fn, void *user, uint32_t flags);
 uint32_t    sc_physics_overlap_sphere(sc_vec3 center, float radius, uint32_t mask,
                                       sc_entity *out, uint32_t max_out);
 
