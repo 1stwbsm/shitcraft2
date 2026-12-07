@@ -14,6 +14,21 @@ function(sc_target_warnings target)
   target_compile_options(${target} PRIVATE ${SC_WARNING_FLAGS})
 endfunction()
 
+# Deterministic floating point, project-wide (every target incl. third party and domain
+# modules added via add_subdirectory): strict ISO C17 (CMAKE_C_EXTENSIONS OFF in the root),
+# no FMA contraction (-ffp-contract=off; gnu17/-march=native would otherwise fuse a*b+c and
+# change simulation hashes), /fp:precise on MSVC. Fast-math is rejected outright.
+foreach(_v CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_MINSIZEREL)
+  if("${${_v}}" MATCHES "fast-math|Ofast|/fp:fast")
+    message(FATAL_ERROR "${_v} contains fast-math (${${_v}}): breaks simulation determinism")
+  endif()
+endforeach()
+if(MSVC)
+  add_compile_options(/fp:precise)
+elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-ffp-contract=off)
+endif()
+
 # Sanitizers apply to every target (incl. third party) so instrumentation is consistent.
 # float-cast-overflow is listed explicitly: GCC's -fsanitize=undefined does not include it.
 if(SC_SANITIZE STREQUAL "asan")
