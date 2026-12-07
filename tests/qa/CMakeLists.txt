@@ -49,12 +49,14 @@ add_test(NAME test_qa_jobs_stress COMMAND test_qa_jobs_soak ${CMAKE_CURRENT_BINA
 set_tests_properties(test_qa_jobs_stress PROPERTIES LABELS "integration;threads" TIMEOUT 300
                      ENVIRONMENT "SC_QA_SOAK_SECONDS=5")
 
-# Headless soak: 36000 ticks (10 sim-minutes) unthrottled; RSS must plateau (Linux /proc).
+# Headless soak, RSS must plateau (Linux /proc). 36000 unthrottled ticks (10 sim-minutes) take
+# only ~0.2 s in optimised builds — too short to sample — so the ctest runs 360000 ticks
+# (100 sim-minutes; ~2 s release, ~15 s debug). Real-time variant: pass --realtime by hand.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  add_test(NAME soak_headless_rss_36000
+  add_test(NAME soak_headless_rss_360000
            COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/soak_headless_rss.sh $<TARGET_FILE:shitcraft2>
-                   ${CMAKE_CURRENT_BINARY_DIR}/tmp/soak_headless_rss 36000 2048)
-  set_tests_properties(soak_headless_rss_36000 PROPERTIES LABELS "soak" TIMEOUT 1200
+                   ${CMAKE_CURRENT_BINARY_DIR}/tmp/soak_headless_rss 360000 2048)
+  set_tests_properties(soak_headless_rss_360000 PROPERTIES LABELS "soak" TIMEOUT 1200
                        PASS_REGULAR_EXPRESSION "PASS: RSS plateaued")
 endif()
 

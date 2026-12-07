@@ -3,16 +3,19 @@
 # VmRSS from /proc/<pid>/status, and fails if memory does not plateau.
 #
 # Owner: qa-tester (tests/qa/). Linux only (/proc). Thread-safety: n/a.
-# Usage: soak_headless_rss.sh <shitcraft2> <scratch-dir> [ticks=36000] [max_growth_kib=2048]
+# Usage: soak_headless_rss.sh <shitcraft2> <scratch-dir> [ticks=36000] [max_growth_kib=2048] [--realtime]
+# Optimised builds run 36000 unthrottled ticks in ~0.2 s, too short to sample: the ctest uses
+# 360000 ticks (100 sim-minutes). --realtime drops --unthrottled (36000 ticks = 10 wall-minutes).
 # Plateau rule: RSS at the end minus RSS at 25% of the run must be <= max_growth_kib.
 # The first 25% is warm-up (allocator pools, page faults of chunk slabs, ASan shadow).
 set -u
-BIN=$1; DIR=$2; TICKS=${3:-36000}; MAXG=${4:-2048}
+BIN=$1; DIR=$2; TICKS=${3:-36000}; MAXG=${4:-2048}; MODE=--unthrottled
+[ "${5:-}" = "--realtime" ] && MODE=""
 mkdir -p "$DIR"
 SAMPLES="$DIR/rss_samples.txt"; : > "$SAMPLES"
 TIMEV=""
 [ -x /usr/bin/time ] && TIMEV="/usr/bin/time -v -o $DIR/time_v.txt"
-$TIMEV "$BIN" --headless --ticks "$TICKS" --unthrottled --user-dir "$DIR/user" > "$DIR/stdout.txt" 2>&1 &
+$TIMEV "$BIN" --headless --ticks "$TICKS" $MODE --user-dir "$DIR/user" > "$DIR/stdout.txt" 2>&1 &
 PID=$!
 # with /usr/bin/time (when installed) the child of interest is the engine; find it
 sleep 0.05
@@ -21,7 +24,7 @@ T0=$(date +%s.%N)
 while kill -0 "$EPID" 2>/dev/null; do
   R=$(awk '/^VmRSS:/{r=$2}/^VmHWM:/{h=$2}END{if(r)print r, h}' /proc/"$EPID"/status 2>/dev/null)
   [ -n "$R" ] && echo "$(date +%s.%N) $R" >> "$SAMPLES"
-  sleep 0.02
+  sleep 0.005
 done
 wait "$PID"; RC=$?
 N=$(wc -l < "$SAMPLES")
