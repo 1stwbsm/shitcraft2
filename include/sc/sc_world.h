@@ -14,7 +14,7 @@
 
 #include "sc_types.h"
 
-#define SC_WORLD_API_VERSION 5
+#define SC_WORLD_API_VERSION 6
 
 #define SC_SECTION_SIZE      32
 #define SC_SECTION_SHIFT     5
@@ -105,6 +105,11 @@ float sc_world_block_damage(int32_t x, int32_t y, int32_t z);       /* 0..1 of h
 
 /* Snapshot for worker threads: immutable view of a box region (copy-on-write refs). */
 typedef struct sc_world_snapshot sc_world_snapshot;
+/* Light in snapshots (v6 note): skylight is relit incrementally and time-sliced, so light can
+ * lag block edits by several updates. A snapshot sees the light state at acquire time. Section-
+ * dirty notifications for sections touched by an unfinished relight are held until that relight
+ * settles (bounded), so the mesher normally meshes settled light. Final light never depends on
+ * slicing. */
 sc_world_snapshot *sc_world_snapshot_acquire(sc_ivec3 min, sc_ivec3 max);   /* main */
 void               sc_world_snapshot_release(sc_world_snapshot *s);         /* any */
 sc_block_id        sc_world_snapshot_get(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z);
@@ -130,6 +135,13 @@ typedef enum sc_edit_flags {
 
 typedef struct sc_edit_batch sc_edit_batch;
 sc_edit_batch *sc_world_edit_batch_begin(uint32_t flags);                  /* any thread */
+/* v6 (proposal 0008): deterministic ordering. Batches are applied in ascending order_key
+ * (ties: submit order on the same thread). Simulation systems MUST use this for batches that may
+ * overlap other batches, with a key derived from simulation state (e.g. system id << 48 |
+ * entity index << 16 | per-entity sequence), never from thread index or wall time.
+ * sc_world_edit_batch_begin() == ordered with key UINT64_MAX; order among such batches from
+ * different jobs is unspecified. */
+sc_edit_batch *sc_world_edit_batch_begin_ordered(uint32_t flags, uint64_t order_key);   /* any */
 void sc_world_edit_batch_set(sc_edit_batch *b, int32_t x, int32_t y, int32_t z, sc_block_id id);
 void sc_world_edit_batch_submit(sc_edit_batch *b);   /* commit in WORLD_COMMIT, time-sliced
                                                         under the world commit budget */
@@ -163,6 +175,8 @@ void sc_world_off_section_dirty(sc_section_dirty_fn fn, void *user);   /* v3: un
 typedef void (*sc_column_unload_fn)(int32_t cx, int32_t cz, void *user);
 void sc_world_on_column_unload(sc_column_unload_fn fn, void *user);
 void sc_world_off_column_unload(sc_column_unload_fn fn, void *user);
+/* Subscriptions (dirty, column-unload) are global and survive sc_world_create/destroy;
+ * unsubscribe before freeing . */
 
 /* Biome ids (world-gen owns the table; names original). */
 typedef enum sc_biome {
