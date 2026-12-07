@@ -1,0 +1,6 @@
+# pause_resume.script — /timescale 0 must be reversible (tests/qa: smoke_pause_resume).
+# Pauses at tick 0, resumes at tick 5, quits at tick 10. A sim that cannot leave the pause
+# never reaches tick 5, so the run ends on --frames with "sim ticks 1".
+0  console /timescale 0
+5  console /timescale 1
+10 quit

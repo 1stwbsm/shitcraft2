@@ -81,3 +81,12 @@ if(NOT SC_PLATFORM_HEADLESS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                        ENVIRONMENT "${_gpu_env}" WILL_FAIL TRUE
                        PASS_REGULAR_EXPRESSION "gore_level = 3, console closed, prof_overlay 1")
 endif()
+
+# /timescale 0 ("0 pauses", console.c) must be reversible: the scripted /timescale 1 has to
+# run. Expected failure until M1-007 is fixed (no tick runs while paused, so neither queued
+# console commands nor input are processed: the sim stays at tick 1 until --frames ends it).
+add_test(NAME smoke_pause_resume
+         COMMAND shitcraft2 --headless --frames 3000 --script ${CMAKE_CURRENT_SOURCE_DIR}/data/pause_resume.script
+                 --user-dir ${CMAKE_CURRENT_BINARY_DIR}/tmp/smoke_pause_resume)
+set_tests_properties(smoke_pause_resume PROPERTIES LABELS "smoke;known_bug" TIMEOUT 120 WILL_FAIL TRUE
+                     PASS_REGULAR_EXPRESSION "sim ticks 11 in")
