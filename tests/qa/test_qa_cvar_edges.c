@@ -128,7 +128,7 @@ static void t_negative_on_unsigned(void)
     }
     /* "-0" on a float [0,1] should read back as "0", not "-0" (cosmetic; the console shows it). */
     QA_CHECK(sc_cvar_set(vol, "-0"));
-    QA_CHECK_MSG(strcmp(sc_cvar_string(vol), "0") == 0, "M1-006: '-0' displays as '%s'", sc_cvar_string(vol));
+    QA_CHECK_MSG(strcmp(sc_cvar_string(vol), "0") == 0, "'-0' displays as '%s'", sc_cvar_string(vol));
     /* via the console too */
     sc_console_exec_now("/set qa_view_distance -7");
     QA_CHECK_EQ(sc_cvar_int(vd), 0);
@@ -199,6 +199,15 @@ static void t_long_values(void)
     QA_CHECK(sc_cvar_set(s, big));
     QA_CHECK_MSG(sc_cvar_modified_count(s) == m0 + 1,
                  "M1-004: change at byte 300 not detected (modified %u -> %u)", m0, sc_cvar_modified_count(s));
+    /* ...and setting the identical long value again is NOT a change (no counter bump, no
+     * SETTINGS_CHANGED event). cvar.c compares against a 256-byte copy of the old value. */
+    uint32_t m1 = sc_cvar_modified_count(s);
+    uint32_t pend0 = sc_events_pending();
+    QA_CHECK(sc_cvar_set(s, big));
+    QA_CHECK_MSG(sc_cvar_modified_count(s) == m1,
+                 "M1-004: identical 20000-char value counted as a change (modified %u -> %u)", m1,
+                 sc_cvar_modified_count(s));
+    QA_CHECK_MSG(sc_events_pending() == pend0, "M1-004: identical value emitted SETTINGS_CHANGED");
 
     /* Long default values must be kept (no silent truncation). */
     static char def[301];
