@@ -22,6 +22,17 @@ bool sc_platform_window_focused(void);
 void sc_platform_set_title(const char *title);
 /* True when the GL debug output extension is active (KHR_debug messages go to the log). */
 bool sc_platform_gl_debug_active(void);
+/* Directory of the executable (SDL_GetBasePath) and the per-user writable directory
+ * (SDL_GetPrefPath). Headless: "./" for both. Main thread, after init. */
+const char *sc_platform_base_path(void);
+const char *sc_platform_pref_path(void);
+/* QA/self-test: inject synthetic key/text events through the backend's real event queue
+ * (SDL_PushEvent in the SDL3 backend; direct hooks in headless). `text` must be a string
+ * with static storage (SDL keeps the pointer until the event is pumped). Main thread. */
+void sc_platform_inject_key(int32_t scancode, bool down);
+void sc_platform_inject_text(const char *text);
+/* Backend hook used by input.c when text capture toggles (SDL_StartTextInput/StopTextInput). */
+void sc_platform__text_input(bool enabled);
 
 /* ---------------- threads (any thread) --------------------------------------------- */
 void sc_thread_yield(void);
