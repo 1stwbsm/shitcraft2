@@ -67,14 +67,18 @@ void *sc_arena_push(sc_arena *a, size_t size, size_t align)
 {
     if (align == 0) align = 1;
     SC_ASSERT((align & (align - 1)) == 0);
+    /* Overflow-safe: compute the aligned offset first, then compare size against the space
+     * left (never form off + size, which can wrap for huge sizes). */
+    if (SC_UNLIKELY(align > a->cap)) align = a->cap ? a->cap : 1;   /* keeps used + pad from wrapping; push then fails cleanly */
     uintptr_t base = (uintptr_t)a->base;
-    uintptr_t p = (base + a->used + (align - 1)) & ~(uintptr_t)(align - 1);
-    size_t end = (size_t)(p - base) + size;
-    if (SC_UNLIKELY(end > a->cap || !a->base)) {
+    size_t off = a->used + ((align - ((base + a->used) & (align - 1))) & (align - 1));
+    if (SC_UNLIKELY(!a->base || off > a->cap || size > a->cap - off)) {
         sc_log(SC_LOG_ERROR, "mem", "arena overflow: need %zu, used %zu of %zu (tag %s)",
                size, a->used, a->cap, sc_mem_tag_name(a->tag));
         return NULL;
     }
+    uintptr_t p = base + off;
+    size_t end = off + size;
     a->used = end;
     if (end > a->high_water) a->high_water = end;
     ARENA_UNPOISON((void *)p, size);
