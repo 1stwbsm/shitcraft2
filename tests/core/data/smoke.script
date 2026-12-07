@@ -1,0 +1,13 @@
+# Scripted input smoke test (tests/core/CMakeLists.txt: smoke_headless_script).
+# Exercises press/tap/look/move, console commands and quit at a known tick.
+0   press MOVE_FWD
+10  look 0.05 -0.01
+20  release MOVE_FWD
+30  tap JUMP
+40  console /echo scripted hello
+50  console /gore 3
+60  console /time
+70  move 0.5 1.0
+80  move 0 0
+90  tap PROFILER
+120 quit
