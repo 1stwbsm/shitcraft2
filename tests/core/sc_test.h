@@ -9,6 +9,7 @@
 #ifndef SC_TEST_H
 #define SC_TEST_H
 
+#include "sc/sc_engine.h"
 #include "core/core_private.h"
 
 #include <stdatomic.h>

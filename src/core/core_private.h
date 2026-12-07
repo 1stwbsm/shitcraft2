@@ -11,22 +11,11 @@
 #define SC_CORE_PRIVATE_H
 
 #include "sc/sc_core.h"
+#include "sc/sc_engine.h"
 
 /* ================================ lifecycle ======================================== */
-typedef struct sc_core_desc {
-    const char  *user_dir;      /* root for SC_ROOT_USER (config/, logs/, saves/); default "." */
-    const char  *assets_dir;    /* root for SC_ROOT_ASSETS; default "assets" */
-    const char  *log_file;      /* relative to user_dir; NULL = "logs/shitcraft2.log", "" = none */
-    sc_log_level log_level;     /* minimum level that is recorded (default INFO) */
-    bool         log_stdout;    /* echo to stdout/stderr */
-    bool         load_user_config;   /* read config/user.ini cvar values at init */
-} sc_core_desc;
-
-void   sc_core_desc_defaults(sc_core_desc *d);
-bool   sc_core_init(const sc_core_desc *desc);        /* main; also marks the main thread */
-/* Saves archived cvars (if requested), tears down core, reports leaks.
- * Returns the number of leaked heap blocks (0 = clean). main */
-size_t sc_core_shutdown(bool save_user_config);
+/* sc_core_desc, sc_core_desc_defaults, sc_core_init, sc_core_shutdown: public in
+ * sc/sc_engine.h (proposal 0007; main.c and test harnesses only). */
 
 void     sc_core_frame_begin(void);    /* main: frame index++, frame arena reset, prof frame mark, hot-reload poll */
 void     sc_core_tick_begin(void);     /* main: tick arena reset */

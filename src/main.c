@@ -23,6 +23,7 @@
  * M1 note: the render module does not exist yet, so the "render" step here clears the screen
  * and draws the demo entities with scissored clears. render-graphics replaces render_frame().
  */
+#include "sc/sc_engine.h"
 #include "core/core_private.h"
 #include "ecs/ecs_private.h"
 #include "platform/platform_private.h"
