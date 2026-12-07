@@ -7,7 +7,7 @@
  * Thread-safety: main thread only.
  *
  *   qa_engine_begin(flags)  core (+ jobs, events, ecs per flags) with a fresh temp user dir.
- *   qa_engine_end()         tears down in reverse order; counts leaked heap blocks as a
+ *   qa_engine_end()         tears down jobs, events, ECS, core (main.c order); counts leaked heap blocks as a
  *                           failure (debug builds track every SC_ALLOC).
  */
 #ifndef SC_QA_ENGINE_H
@@ -46,9 +46,11 @@ static inline void qa_engine_begin(uint32_t flags) { qa_engine_begin_ex(flags, 0
 static inline void qa_engine_end(void)
 {
     uint32_t f = qa__engine_flags;
-    if (f & QA_ECS) sc_ecs_shutdown();
-    if (f & (QA_EVENTS | QA_ECS)) sc_events_shutdown();
+    /* Same order as src/main.c: stop every producer first (jobs + IO thread join, so no job
+     * can still emit events or record ECS commands), then the event bus, then the ECS. */
     if (f & (QA_JOBS | QA_EVENTS | QA_ECS)) sc_jobs_shutdown();
+    if (f & (QA_EVENTS | QA_ECS)) sc_events_shutdown();
+    if (f & QA_ECS) sc_ecs_shutdown();
     size_t leaks = sc_core_shutdown(false);
     QA_CHECK_MSG(leaks == 0, "%zu heap block(s) leaked (see qa.log in the temp user dir)", leaks);
     qa__engine_flags = 0;
