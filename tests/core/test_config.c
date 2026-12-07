@@ -26,6 +26,7 @@ static void test_ini_parse(void)
         "volume = 0.5\n"
         "broken line without equals\n"
         "[unterminated\n"
+        "dec = 010\n"
         "hex = 0x10\n";
     sc_config *c = sc_config_parse(txt, strlen(txt), "test.ini");
     CHECK(c != NULL);
@@ -34,7 +35,8 @@ static void test_ini_parse(void)
     CHECK_EQ_INT(sc_config_get_int(c, "Video", "height", 0), 1080);
     CHECK_STR(sc_config_get(c, "video", "title", NULL), "Hello ; not a comment \"quoted\"");
     CHECK(sc_config_get_float(c, "audio", "volume", 0.0f) == 0.5f);   /* last duplicate wins */
-    CHECK_EQ_INT(sc_config_get_int(c, "audio", "hex", 0), 16);        /* section kept after bad header */
+    CHECK_EQ_INT(sc_config_get_int(c, "audio", "dec", 0), 10);        /* section kept after bad header; base 10 */
+    CHECK_EQ_INT(sc_config_get_int(c, "audio", "hex", 3), 3);         /* hex is not accepted -> default */
     CHECK_STR(sc_config_get(c, "video", "missing", "def"), "def");
     CHECK_EQ_INT(sc_config_get_int(c, "video", "title", 7), 7);       /* non-numeric -> default */
     sc_config_free(c);

@@ -192,8 +192,10 @@ int32_t sc_config_get_int(const sc_config *cfg, const char *section, const char 
     const char *v = sc_config_get(cfg, section, key, NULL);
     if (!v || !*v) return def;
     char *end;
-    long l = strtol(v, &end, 0);
+    long l = strtol(v, &end, 10);   /* base 10: "010" is ten, not octal eight */
     if (end == v) return def;
+    while (*end == ' ' || *end == '\t') ++end;
+    if (*end) return def;           /* trailing garbage (e.g. "0x10", "12abc") -> default */
     if (l > INT32_MAX) l = INT32_MAX;
     if (l < INT32_MIN) l = INT32_MIN;
     return (int32_t)l;

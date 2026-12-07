@@ -338,23 +338,29 @@ bool sc_cvar_save_archive(const char *abs_path)
         len += (size_t)snprintf(out + len, cap - len, __VA_ARGS__); \
     } while (0)
 
+#define APPEND_QUOTED(name_, value_) do { \
+        APPEND("%s = \"", (name_)); \
+        for (const char *s_ = (value_); *s_; ++s_) { \
+            if (*s_ == '"' || *s_ == '\\') APPEND("\\%c", *s_); \
+            else APPEND("%c", *s_); \
+        } \
+        APPEND("\"\n"); \
+    } while (0)
+
     APPEND("; Shitcraft 2.0 user configuration (archived cvars). Written by the engine.\n[cvars]\n");
     for (uint32_t i = 0; i < g_count; ++i) {
         const sc_cvar *cv = g_cvars[i];
         if (!(cv->flags & SC_CVAR_ARCHIVE)) continue;
         if (cv->type == SC_CVAR_STRING) {
-            APPEND("%s = \"", cv->name);
-            for (const char *s = sc_cvar_string(cv); *s; ++s) {
-                if (*s == '"' || *s == '\\') APPEND("\\%c", *s);
-                else APPEND("%c", *s);
-            }
-            APPEND("\"\n");
+            APPEND_QUOTED(cv->name, sc_cvar_string(cv));
         } else {
             APPEND("%s = %s\n", cv->name, sc_cvar_string(cv));
         }
     }
-    /* Keep values of cvars whose owners were not loaded this session. */
-    for (uint32_t i = 0; i < g_pending_count; ++i) APPEND("%s = %s\n", g_pending[i].name, g_pending[i].value);
+    /* Keep values of cvars whose owners were not loaded this session. Their type is unknown,
+     * so always write them quoted+escaped (round-trips spaces, ';', '#', quotes). */
+    for (uint32_t i = 0; i < g_pending_count; ++i) APPEND_QUOTED(g_pending[i].name, g_pending[i].value);
+#undef APPEND_QUOTED
 #undef APPEND
     bool ok = sc_file_write_all(SC_ROOT_ABSOLUTE, abs_path, out, len);
     SC_FREE(out);
