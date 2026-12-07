@@ -9,8 +9,9 @@
  *     `g_queue_lock` (sc_mutex, leaf lock: never held while running a command).
  *   - Registration, sc_console_update/exec_now, UI functions: main thread only.
  * Built-ins: /help [cmd], /set <cvar> <value>, /get <cvar>, /cvars [filter], /quit,
- *   /timescale [x], /cheats [0|1], /echo <text>, /prof_capture <frames> [file.csv],
- *   and "<cvar>" / "<cvar> <value>" shorthands.
+ *   /timescale [x], /cheats [0|1], /echo <text>, /prof_capture <frames> [file.csv], /time,
+ *   /gore <0-3> (gore_level cvar, default 1), and "<cvar>" / "<cvar> <value>" shorthands.
+ *   Stubs that name their future owner: /give /tp /spawn /nuke /ragdoll_debug.
  */
 #include "core_private.h"
 #include "sc/sc_platform.h"
@@ -38,6 +39,7 @@ static char    **g_queue;
 static uint32_t  g_queue_count, g_queue_cap;
 
 static sc_cvar  *g_cv_timescale;
+static sc_cvar  *g_cv_gore;
 
 /* UI state (main thread). */
 static bool     g_open;
@@ -292,6 +294,44 @@ static void cmd_prof_capture(int argc, const char **argv, void *user)
     sc_console_print("capturing %u frames -> %s (written when done)", frames, path);
 }
 
+static void cmd_time(int argc, const char **argv, void *user)
+{
+    (void)user;
+    /* World time-of-day belongs to gameplay/world; until they register their own /time
+     * (which replaces this one) report engine/simulation time. */
+    if (argc >= 2) {
+        sc_console_print("/time %s: world time-of-day is not available yet (owner: world-gen)", argv[1]);
+        return;
+    }
+    uint64_t ticks = sc_sim_tick_index();
+    sc_console_print("sim tick %llu (%.2f s simulated), uptime %.2f s, frame %llu",
+                     (unsigned long long)ticks, (double)ticks * (double)SC_TICK_DT, sc_time_now(),
+                     (unsigned long long)sc_core_frame_index());
+}
+
+static void cmd_gore(int argc, const char **argv, void *user)
+{
+    (void)user;
+    if (argc >= 2) {
+        char *end;
+        long v = strtol(argv[1], &end, 10);
+        if (end == argv[1] || *end || v < 0 || v > 3) {
+            sc_console_print("usage: /gore <0-3>  (0 off, 1 low, 2 high, 3 maximum)");
+            return;
+        }
+        sc_cvar_set(g_cv_gore, argv[1]);
+    }
+    sc_console_print("gore_level = %s", sc_cvar_string(g_cv_gore));
+}
+
+/* Placeholder for commands whose owning module does not exist yet. The owner's own
+ * sc_console_register() call replaces the entry. */
+static void cmd_unavailable(int argc, const char **argv, void *user)
+{
+    (void)argc;
+    sc_console_print("/%s is not available yet (owner: %s)", argv[0], (const char *)user);
+}
+
 void sc_console_init(void)
 {
     if (!g_queue_lock) g_queue_lock = sc_mutex_create();
@@ -306,6 +346,21 @@ void sc_console_init(void)
     sc_console_register("cheats", cmd_cheats, NULL, "[0|1] -- allow CHEAT cvars");
     sc_console_register("echo", cmd_echo, NULL, "<text> -- print text");
     sc_console_register("prof_capture", cmd_prof_capture, NULL, "[frames] [file.csv] -- capture CPU scopes to CSV");
+    sc_console_register("time", cmd_time, NULL, "-- print simulation/engine time");
+    /* gore_level is owned by gore-vfx (sc_core.h); registered here early so /gore and the
+     * user.ini value work before that module exists. Re-registration returns this cvar. */
+    g_cv_gore = sc_cvar_register("gore_level", SC_CVAR_INT, "1", 0.0f, 3.0f, SC_CVAR_ARCHIVE,
+                                 "gore intensity 0 off, 1 low, 2 high, 3 maximum");
+    sc_console_register("gore", cmd_gore, NULL, "<0-3> -- set gore_level");
+    static const struct { const char *name, *owner, *usage; } k_stubs[] = {
+        { "give", "gameplay-systems", "<item> [count]" },
+        { "tp", "gameplay-systems", "<x> <y> <z>" },
+        { "spawn", "creatures-ai", "<species> [count]" },
+        { "nuke", "nuclear-destruction", "<tactical|strategic|tsar> [distance]" },
+        { "ragdoll_debug", "ragdoll-animation", "[0|1]" },
+    };
+    for (size_t i = 0; i < SC_ARRAY_COUNT(k_stubs); ++i)
+        sc_console_register(k_stubs[i].name, cmd_unavailable, (void *)k_stubs[i].owner, k_stubs[i].usage);
 }
 
 void sc_console_shutdown(void)
@@ -322,6 +377,7 @@ void sc_console_shutdown(void)
     g_cmds = NULL;
     g_cmd_count = g_cmd_cap = 0;
     g_cv_timescale = NULL;
+    g_cv_gore = NULL;
     g_open = false;
     g_line[0] = '\0';
     g_cursor = 0;

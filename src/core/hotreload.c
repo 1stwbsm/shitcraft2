@@ -1,6 +1,6 @@
 /*
- * hotreload.c — mtime-polling file watcher. Each watched file is stat()ed at most once per
- *               second (checks are staggered across files); callbacks fire on the main thread
+ * hotreload.c — stat-polling file watcher (mtime + size + inode signature). Each watched
+ *               file is stat()ed at most once per second (checks are staggered across files); callbacks fire on the main thread
  *               from sc_hotreload_poll(), called once per frame by sc_core_frame_begin().
  *
  * Owner: engine-core (src/core/).
@@ -18,7 +18,7 @@ typedef struct watch {
     char               path[512];
     sc_file_changed_fn fn;
     void              *user;
-    uint64_t           mtime;
+    uint64_t           sig;       /* sc_file_change_sig */
     double             next_check;
     bool               removed;
 } watch;
@@ -47,7 +47,7 @@ void sc_hotreload_watch(const char *path, sc_file_changed_fn fn, void *user)
     snprintf(w->path, sizeof(w->path), "%s", path);
     w->fn = fn;
     w->user = user;
-    w->mtime = sc_file_mtime(SC_ROOT_ABSOLUTE, path);
+    w->sig = sc_file_change_sig(SC_ROOT_ABSOLUTE, path);
     /* Stagger: spread first checks over the interval so N files don't stat in one frame. */
     w->next_check = sc_time_now() + HOTRELOAD_INTERVAL_SEC * (double)(g_count % 16u) / 16.0;
 }
@@ -76,9 +76,9 @@ void sc_hotreload_poll(double now)
     for (uint32_t i = 0; i < g_count; ++i) {
         if (g_watches[i].removed || now < g_watches[i].next_check) continue;
         g_watches[i].next_check = now + HOTRELOAD_INTERVAL_SEC;
-        uint64_t m = sc_file_mtime(SC_ROOT_ABSOLUTE, g_watches[i].path);
-        if (m != 0 && m != g_watches[i].mtime) {
-            g_watches[i].mtime = m;
+        uint64_t m = sc_file_change_sig(SC_ROOT_ABSOLUTE, g_watches[i].path);
+        if (m != 0 && m != g_watches[i].sig) {
+            g_watches[i].sig = m;
             char path[512];
             memcpy(path, g_watches[i].path, sizeof(path));
             sc_log(SC_LOG_DEBUG, "hotreload", "changed: %s", path);

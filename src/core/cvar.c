@@ -45,7 +45,6 @@ static uint32_t  g_pending_count, g_pending_cap;
 static bool      g_cheats;
 static bool      g_inited;
 
-extern bool sc_events__running(void);   /* events.c */
 
 static int ci_cmp(const char *a, const char *b)
 {
@@ -113,7 +112,7 @@ static bool apply_value(sc_cvar *cv, const char *value)
     case SC_CVAR_INT: {
         char *end;
         double d = strtod(value, &end);   /* accept "3.0" for ints */
-        if (end == value) return false;
+        if (end == value || d != d) return false;   /* NaN -> int conversion would be UB */
         if (cv->minv < cv->maxv) d = SC_CLAMP(d, (double)cv->minv, (double)cv->maxv);
         if (d > 2147483647.0) d = 2147483647.0;
         if (d < -2147483648.0) d = -2147483648.0;
@@ -224,11 +223,12 @@ uint32_t sc_cvar_modified_count(const sc_cvar *cv)
     return cv ? atomic_load_explicit(&((sc_cvar *)cv)->modified, memory_order_relaxed) : 0;
 }
 
-bool sc_cvar_set(sc_cvar *cv, const char *value)
+/* Shared by sc_cvar_set and archive (re)loads: validates/clamps, bumps the modified counter
+ * and emits SC_EVT_SETTINGS_CHANGED when the value actually changed. */
+static bool cvar_set_internal(sc_cvar *cv, const char *value, bool check_cheat)
 {
-    SC_ASSERT(sc_core_is_main_thread());
     if (!cv || !value) return false;
-    if ((cv->flags & SC_CVAR_CHEAT) && !g_cheats) {
+    if (check_cheat && (cv->flags & SC_CVAR_CHEAT) && !g_cheats) {
         sc_log(SC_LOG_WARN, "cvar", "'%s' is a cheat cvar (enable cheats first)", cv->name);
         return false;
     }
@@ -251,6 +251,12 @@ bool sc_cvar_set(sc_cvar *cv, const char *value)
         }
     }
     return true;
+}
+
+bool sc_cvar_set(sc_cvar *cv, const char *value)
+{
+    SC_ASSERT(sc_core_is_main_thread());
+    return cvar_set_internal(cv, value, true);
 }
 
 uint32_t     sc_cvar_count(void)                   { return g_count; }
@@ -305,8 +311,7 @@ bool sc_cvar_load_archive(const char *abs_path)
         sc_cvar *cv = sc_cvar_find(key);
         if (cv) {
             /* Archive load bypasses the cheat check but still validates/clamps. */
-            if (apply_value(cv, val)) applied++;
-            else sc_log(SC_LOG_WARN, "cvar", "%s: bad value for '%s': '%s'", abs_path, key, val);
+            if (cvar_set_internal(cv, val, false)) applied++;
         } else {
             add_pending(key, val);
         }

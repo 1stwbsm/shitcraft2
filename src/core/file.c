@@ -163,3 +163,15 @@ bool sc_file_remove(sc_path_root root, const char *path)
     if (!sc_file_resolve(root, path, full, sizeof(full))) return false;
     return remove(full) == 0;
 }
+
+uint64_t sc_file_change_sig(sc_path_root root, const char *path)
+{
+    char full[SC_PATH_MAX];
+    if (!sc_file_resolve(root, path, full, sizeof(full))) return 0;
+    struct stat st;
+    if (stat(full, &st) != 0) return 0;
+    uint64_t h = sc_hash64(sc_file_mtime(root, path));
+    h = sc_hash64(h ^ (uint64_t)st.st_size);
+    h = sc_hash64(h ^ (uint64_t)st.st_ino);   /* atomic-rename saves always change the inode */
+    return h ? h : 1u;
+}

@@ -9,11 +9,23 @@
  *         (SC_DEBUG or SC_MEM_TRACK) blocks are also linked into a global intrusive list for the
  *         leak report, a 16-byte guard pattern is appended and verified on free, new memory is
  *         filled with 0xCD and freed memory with 0xDD.
+ * Page blocks (sc_mem_alloc_pages): mmap/VirtualAlloc, 2 MiB aligned (over-map + trim on
+ *         POSIX) with MADV_HUGEPAGE so THP can back them; tag-accounted, not leak-listed.
  * Thread-safety: all functions callable from any thread. The tracked list is protected by a
  *         spinlock (`g_list_lock`, leaf lock — nothing else is acquired while holding it).
  */
+#if !defined(_WIN32) && !defined(_DEFAULT_SOURCE)
+#  define _DEFAULT_SOURCE 1   /* MAP_ANONYMOUS, madvise */
+#endif
 #include "core_private.h"
 #include "atomic.h"
+
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#else
+#  include <sys/mman.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -231,3 +243,47 @@ size_t sc_mem_report_leaks_count(void)
 }
 
 void sc_mem_report_leaks(void) { (void)sc_mem_report_leaks_count(); }
+
+/* ------------------------------------------------------------------ page blocks ----- */
+#define PAGE_BLOCK_ALIGN ((size_t)2 << 20)
+
+void *sc_mem_alloc_pages(size_t size, sc_mem_tag tag)
+{
+    if ((unsigned)tag >= SC_MEM_TAG_COUNT) tag = SC_MEM_CORE;
+    size = (size + PAGE_BLOCK_ALIGN - 1) & ~(PAGE_BLOCK_ALIGN - 1);
+    if (size == 0) return NULL;
+#if defined(_WIN32)
+    void *p = VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!p) return NULL;
+#else
+    /* Over-map by one alignment unit, then trim both ends to a 2 MiB-aligned range. */
+    size_t span = size + PAGE_BLOCK_ALIGN;
+    uint8_t *raw = (uint8_t *)mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == (uint8_t *)MAP_FAILED) {
+        sc_log(SC_LOG_ERROR, "mem", "mmap of %zu bytes failed (tag %s)", size, k_tag_names[tag]);
+        return NULL;
+    }
+    uint8_t *p = (uint8_t *)(((uintptr_t)raw + PAGE_BLOCK_ALIGN - 1) & ~(uintptr_t)(PAGE_BLOCK_ALIGN - 1));
+    size_t head = (size_t)(p - raw), tail = span - head - size;
+    if (head) munmap(raw, head);
+    if (tail) munmap(p + size, tail);
+#  if defined(MADV_HUGEPAGE)
+    madvise(p, size, MADV_HUGEPAGE);   /* best effort; harmless if THP is off */
+#  endif
+#endif
+    tag_add(tag, size);
+    return p;
+}
+
+void sc_mem_free_pages(void *p, size_t size, sc_mem_tag tag)
+{
+    if (!p) return;
+    if ((unsigned)tag >= SC_MEM_TAG_COUNT) tag = SC_MEM_CORE;
+    size = (size + PAGE_BLOCK_ALIGN - 1) & ~(PAGE_BLOCK_ALIGN - 1);
+#if defined(_WIN32)
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, size);
+#endif
+    sc_atomic_sub_relaxed(&g_tag_bytes[tag], size);
+}

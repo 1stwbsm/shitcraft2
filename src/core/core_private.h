@@ -43,10 +43,18 @@ size_t sc_mem_total_bytes(void);
 /* Logs live blocks (file:line) and returns how many there were. */
 size_t sc_mem_report_leaks_count(void);
 bool   sc_mem_tracking_enabled(void);
+/* Large page-granular blocks straight from the OS (mmap / VirtualAlloc), 2 MiB aligned and
+ * advised for transparent huge pages where available. For big long-lived pools (ECS chunk
+ * slabs, later world/voxel arenas). Size is rounded up to 2 MiB. Counted in the tag stats;
+ * not in the tracked-heap leak list (callers own the lifetime). Any thread. */
+void  *sc_mem_alloc_pages(size_t size, sc_mem_tag tag);
+void   sc_mem_free_pages(void *p, size_t size, sc_mem_tag tag);
 
 /* Per-thread frame arenas. Workers/IO thread call this before each job so a job's frame
  * memory is stable for the duration of the job and recycled at frame boundaries. */
 void sc_frame_arena_thread_sync(void);
+/* Worker/IO thread exit: destroys the calling thread's frame arena (if any). */
+void sc_frame_arena_thread_release(void);
 void sc_frame_arenas_shutdown(void);
 void sc_tick_arena_init(void);
 
@@ -81,6 +89,14 @@ void     sc_prof_capture_begin(uint32_t frames);
 bool     sc_prof_capture_active(void);
 /* Writes "thread,scope,frame,start_us,dur_us" rows; call when capture finished. main */
 bool     sc_prof_export_csv(const char *abs_path);
+/* F3 overlay toggle (cvar `prof_overlay`). main */
+bool     sc_prof_overlay_enabled(void);
+void     sc_prof_overlay_toggle(void);
+/* GPU timings are produced by the render backend's RHI timer queries. Until render-graphics
+ * lands this is a stub: sc_prof_gpu_report is accepted and stored, frame_ms returns the
+ * last reported total (0 when nothing reports). main */
+void     sc_prof_gpu_report(const char *pass_name, double ms);
+double   sc_prof_gpu_frame_ms(void);
 /* Capture `frames` frames, then export automatically to abs_path at the end of capture. main */
 void     sc_prof_capture_to_csv(uint32_t frames, const char *abs_path);
 
@@ -151,5 +167,42 @@ void   sc_file_set_root(sc_path_root root, const char *dir);
 bool   sc_file_resolve(sc_path_root root, const char *path, char *out, size_t out_size);
 bool   sc_file_mkdirs_for(const char *abs_file_path);   /* mkdir -p of the parent directory */
 bool   sc_file_remove(sc_path_root root, const char *path);
+/* Change signature for hot reload: hash of (mtime, size, inode); 0 if the file is missing.
+ * mtime alone misses quick successive saves (kernel timestamps are jiffy-coarse). */
+uint64_t sc_file_change_sig(sc_path_root root, const char *path);
+
+/* ================================ fixed timestep =================================== */
+/* Fixed-step accumulator (Fiedler, "Fix Your Timestep!"). Pure value type: deterministic for
+ * a given sequence of frame times. Thread-safety: single owner (main loop). */
+typedef struct sc_timestep {
+    double   dt;              /* fixed step, seconds (SC_TICK_DT) */
+    double   accumulator;     /* unsimulated time, seconds */
+    uint32_t max_ticks;       /* spiral-of-death clamp per frame (5) */
+    double   max_frame_sec;   /* frame times above this are clamped first (0.25 s) */
+    double   dropped_sec;     /* total time discarded by the clamps */
+    uint64_t total_ticks;     /* ticks handed out so far */
+    uint32_t clamp_events;    /* frames where the tick clamp dropped time */
+} sc_timestep;
+void     sc_timestep_init(sc_timestep *ts, double dt, uint32_t max_ticks);
+/* Adds frame_sec * timescale to the accumulator; returns how many ticks to run now. */
+uint32_t sc_timestep_advance(sc_timestep *ts, double frame_sec, double timescale);
+/* Interpolation factor in [0,1) between the previous and current sim state. */
+float    sc_timestep_alpha(const sc_timestep *ts);
+
+/* ================================ jobs (internal) ================================== */
+/* Number of per-thread buffer slots other systems should allocate for "one buffer per
+ * thread": index 0 = main, 1..N workers. Foreign threads (IO, audio, tests) map to -1 and
+ * must use a shared, locked fallback. */
+uint32_t sc_jobs_thread_slots(void);
+bool     sc_jobs_running(void);
+typedef struct sc_jobs_stats {
+    uint64_t executed, stolen, inline_overflow, sleeps;
+} sc_jobs_stats;
+void     sc_jobs_get_stats(sc_jobs_stats *out);
+
+/* ================================ events (internal) ================================ */
+bool     sc_events__running(void);
+uint64_t sc_events_dispatched_total(void);
+uint32_t sc_events_pending(void);   /* main; approximate (buffers may be appended concurrently) */
 
 #endif /* SC_CORE_PRIVATE_H */

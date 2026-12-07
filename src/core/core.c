@@ -5,8 +5,8 @@
  * Owner: engine-core (src/core/).
  * Thread-safety: init/shutdown/frame/tick hooks main thread only. sc_core_frame_index,
  *   sc_core_is_main_thread, request/quit_requested any thread.
- * Init order:   time -> log -> files/roots -> log file -> cvars -> archive -> console ->
- *               profiler -> tick arena.
+ * Init order:   time -> log -> files/roots -> log file -> cvars -> archive (+ hot-reload
+ *               watch on config/user.ini) -> console -> profiler -> tick arena.
  * Shutdown:     reverse; leak report last (after every subsystem freed its memory).
  * The job system, ECS and event bus are initialised separately by the main loop.
  */
@@ -42,6 +42,13 @@ uint64_t sc_core_frame_index(void) { return atomic_load_explicit(&g_frame_index,
 void sc_core_request_quit(void)  { atomic_store_explicit(&g_quit, true, memory_order_relaxed); }
 bool sc_core_quit_requested(void){ return atomic_load_explicit(&g_quit, memory_order_relaxed); }
 
+/* config/user.ini hot reload: re-applies [cvars] (validated, clamped, events emitted). */
+static void on_user_ini_changed(const char *path, void *user)
+{
+    (void)user;
+    sc_cvar_load_archive(path);
+}
+
 bool sc_core_init(const sc_core_desc *desc)
 {
     sc_core_desc def;
@@ -62,6 +69,7 @@ bool sc_core_init(const sc_core_desc *desc)
     sc_file_resolve(SC_ROOT_USER, "config/user.ini", g_user_ini, sizeof(g_user_ini));
     if (desc->load_user_config && sc_file_exists(SC_ROOT_ABSOLUTE, g_user_ini))
         sc_cvar_load_archive(g_user_ini);
+    sc_hotreload_watch(g_user_ini, on_user_ini_changed, NULL);
     sc_console_init();
     sc_prof_init();
     sc_tick_arena_init();
@@ -73,6 +81,7 @@ bool sc_core_init(const sc_core_desc *desc)
 size_t sc_core_shutdown(bool save_user_config)
 {
     if (!g_inited) return 0;
+    sc_hotreload_unwatch(g_user_ini, on_user_ini_changed, NULL);
     if (save_user_config) {
         if (sc_cvar_save_archive(g_user_ini)) sc_log(SC_LOG_INFO, "core", "saved %s", g_user_ini);
     }

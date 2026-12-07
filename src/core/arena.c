@@ -7,7 +7,8 @@
  *   - sc_frame_arena(): returns the *calling thread's* arena (created lazily, TLS). The main
  *     thread's arena is reset in sc_core_frame_begin(). Job workers and the IO thread call
  *     sc_frame_arena_thread_sync() before every job, which resets their arena if the frame
- *     index advanced — so memory obtained inside one job stays valid for that whole job and is
+ *     index advanced (arenas are created lazily on first sc_frame_arena() call and released
+ *     by sc_frame_arena_thread_release() when a worker exits) — so memory obtained inside one job stays valid for that whole job and is
  *     recycled at the next frame boundary. Other (foreign) threads are reset lazily on access
  *     when the frame changed. Rule: never keep frame-arena memory across frames, and never
  *     hand it to another thread that outlives the frame.
@@ -37,9 +38,11 @@ void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
 #  define ARENA_UNPOISON(p, n) ((void)(p), (void)(n))
 #endif
 
-#define FRAME_ARENA_MAIN_SIZE   (32u << 20)
-#define FRAME_ARENA_WORKER_SIZE (8u << 20)
-#define TICK_ARENA_SIZE         (16u << 20)
+/* Sizes: M1 has no heavy users yet; render extract (render-graphics) will raise the main
+ * frame arena once its needs are measured (high_water is reported at shutdown). */
+#define FRAME_ARENA_MAIN_SIZE   (16u << 20)
+#define FRAME_ARENA_WORKER_SIZE (4u << 20)
+#define TICK_ARENA_SIZE         (8u << 20)
 
 bool sc_arena_init(sc_arena *a, size_t cap, sc_mem_tag tag)
 {
@@ -102,17 +105,23 @@ void sc_arena_reset(sc_arena *a) { sc_arena_rewind(a, 0); }
 typedef struct frame_arena_rec {
     sc_arena                a;
     uint64_t                frame;      /* frame index of the last reset */
-    bool                    synced;     /* thread calls sc_frame_arena_thread_sync */
+    bool                    synced;     /* thread resets only at sc_frame_arena_thread_sync */
     struct frame_arena_rec *next;
 } frame_arena_rec;
 
 static SC_THREAD_LOCAL frame_arena_rec *t_frame_arena;
+static SC_THREAD_LOCAL bool             t_synced;   /* thread uses sync points (workers/IO) */
 static atomic_flag      g_reg_lock = ATOMIC_FLAG_INIT;
 static frame_arena_rec *g_reg_head;
 
 static sc_arena g_tick_arena;
 
-static frame_arena_rec *frame_arena_create(bool synced)
+/* Registry spinlock: acquire on lock pairs with release on unlock, so list edits made by one
+ * thread are visible to the next holder. Leaf lock. */
+static void reg_lock(void)   { while (atomic_flag_test_and_set_explicit(&g_reg_lock, memory_order_acquire)) sc_cpu_pause(); }
+static void reg_unlock(void) { atomic_flag_clear_explicit(&g_reg_lock, memory_order_release); }
+
+static frame_arena_rec *frame_arena_create(void)
 {
     frame_arena_rec *r = SC_NEW(frame_arena_rec, SC_MEM_CORE);
     if (!r) return NULL;
@@ -120,20 +129,21 @@ static frame_arena_rec *frame_arena_create(bool synced)
     size_t cap = sc_core_is_main_thread() ? FRAME_ARENA_MAIN_SIZE : FRAME_ARENA_WORKER_SIZE;
     if (!sc_arena_init(&r->a, cap, SC_MEM_TEMP)) { SC_FREE(r); return NULL; }
     r->frame = sc_core_frame_index();
-    r->synced = synced || sc_core_is_main_thread();
-    /* acquire/release spinlock: protects the registry list only. */
-    while (atomic_flag_test_and_set_explicit(&g_reg_lock, memory_order_acquire)) sc_cpu_pause();
+    r->synced = t_synced || sc_core_is_main_thread();
+    reg_lock();
     r->next = g_reg_head;
     g_reg_head = r;
-    atomic_flag_clear_explicit(&g_reg_lock, memory_order_release);
+    reg_unlock();
     return r;
 }
 
+/* Arenas are created lazily on first use so threads that never need scratch memory
+ * (most job workers in M1) cost nothing. */
 sc_arena *sc_frame_arena(void)
 {
     frame_arena_rec *r = t_frame_arena;
     if (SC_UNLIKELY(!r)) {
-        r = t_frame_arena = frame_arena_create(false);
+        r = t_frame_arena = frame_arena_create();
         if (!r) return NULL;
     }
     if (!r->synced) {
@@ -145,29 +155,43 @@ sc_arena *sc_frame_arena(void)
 
 void sc_frame_arena_thread_sync(void)
 {
+    t_synced = true;
     frame_arena_rec *r = t_frame_arena;
-    if (!r) {
-        r = t_frame_arena = frame_arena_create(true);
-        if (!r) return;
-    }
+    if (!r) return;
     r->synced = true;
     uint64_t f = sc_core_frame_index();
     if (f != r->frame) { sc_arena_reset(&r->a); r->frame = f; }
 }
 
+void sc_frame_arena_thread_release(void)
+{
+    frame_arena_rec *r = t_frame_arena;
+    t_frame_arena = NULL;
+    t_synced = false;
+    if (!r) return;
+    reg_lock();
+    for (frame_arena_rec **pp = &g_reg_head; *pp; pp = &(*pp)->next) {
+        if (*pp == r) { *pp = r->next; break; }
+    }
+    reg_unlock();
+    sc_arena_destroy(&r->a);
+    SC_FREE(r);
+}
+
 void sc_frame_arenas_shutdown(void)
 {
-    while (atomic_flag_test_and_set_explicit(&g_reg_lock, memory_order_acquire)) sc_cpu_pause();
+    reg_lock();
     frame_arena_rec *r = g_reg_head;
     g_reg_head = NULL;
-    atomic_flag_clear_explicit(&g_reg_lock, memory_order_release);
+    reg_unlock();
     while (r) {
         frame_arena_rec *n = r->next;
         sc_arena_destroy(&r->a);
         SC_FREE(r);
         r = n;
     }
-    t_frame_arena = NULL;   /* main thread; other threads have exited by now */
+    t_frame_arena = NULL;   /* main thread; every other thread has exited by now */
+    t_synced = false;
     sc_arena_destroy(&g_tick_arena);
 }
 

@@ -62,6 +62,9 @@ static uint32_t           g_last_stats_count;
 static uint64_t           g_last_mark_ticks;
 static double             g_last_frame_ms;
 
+static sc_cvar           *g_cv_overlay;
+static double             g_gpu_last_ms;
+
 static void lock(void)   { while (atomic_flag_test_and_set_explicit(&g_lock, memory_order_acquire)) sc_cpu_pause(); }
 static void unlock(void) { atomic_flag_clear_explicit(&g_lock, memory_order_release); }
 
@@ -145,6 +148,8 @@ void sc_prof_end(sc_prof_scope s)
 
 void sc_prof_init(void)
 {
+    g_cv_overlay = sc_cvar_register("prof_overlay", SC_CVAR_BOOL, "0", 0.0f, 0.0f, SC_CVAR_NONE,
+                                    "F3 profiler overlay (CPU scopes per frame)");
     g_last_mark_ticks = sc_time_ticks();
     sc_prof_thread_begin("main");
 }
@@ -266,8 +271,26 @@ bool sc_prof_export_csv(const char *abs_path)
     return ok;
 }
 
+bool sc_prof_overlay_enabled(void) { return g_cv_overlay && sc_cvar_bool(g_cv_overlay); }
+
+void sc_prof_overlay_toggle(void)
+{
+    if (g_cv_overlay) sc_cvar_set(g_cv_overlay, sc_cvar_bool(g_cv_overlay) ? "0" : "1");
+}
+
+/* GPU stub: the RHI timer queries (render-graphics) will call this per pass per frame. */
+void sc_prof_gpu_report(const char *pass_name, double ms)
+{
+    (void)pass_name;
+    g_gpu_last_ms = ms;
+}
+
+double sc_prof_gpu_frame_ms(void) { return g_gpu_last_ms; }
+
 void sc_prof_shutdown(void)
 {
+    g_cv_overlay = NULL;
+    g_gpu_last_ms = 0.0;
     /* All other threads have been joined. */
     atomic_store_explicit(&g_capture_on, false, memory_order_relaxed);
     while (g_retired) {
