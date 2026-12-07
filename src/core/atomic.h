@@ -37,6 +37,8 @@ static inline void sc_cpu_pause(void)
     __builtin_ia32_pause();
 #elif defined(__aarch64__) || defined(__arm__)
     __asm__ __volatile__("yield");
+#elif defined(_MSC_VER) && (defined(_M_ARM64) || defined(_M_ARM))
+    __yield();
 #elif defined(_MSC_VER)
     _mm_pause();
 #endif

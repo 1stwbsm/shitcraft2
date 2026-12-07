@@ -64,18 +64,20 @@ struct sc_job_counter {
     SC_ATOMIC(int64_t) value;
 };
 
+/* Alignment via C11 _Alignas on the first member (portable: MSVC rejects a postfix
+ * __declspec(align) after the closing brace). Pads each job to its own cache line. */
 typedef struct job {
-    sc_job_fn           fn;
+    _Alignas(64) sc_job_fn fn;
     void               *data;
     sc_job_counter     *counter;
     const char         *name;
     SC_ATOMIC(uint32_t) busy;    /* 1 from allocation until execution finished */
-} SC_ALIGN(64) job;
+} job;
 
 typedef struct deque {
-    SC_ALIGN(64) SC_ATOMIC(int64_t) top;      /* thieves CAS this */
-    SC_ALIGN(64) SC_ATOMIC(int64_t) bottom;   /* owner only writes this */
-    SC_ALIGN(64) SC_ATOMIC(job *)   buf[JOB_DEQUE_CAP];
+    _Alignas(64) SC_ATOMIC(int64_t) top;      /* thieves CAS this */
+    _Alignas(64) SC_ATOMIC(int64_t) bottom;   /* owner only writes this */
+    _Alignas(64) SC_ATOMIC(job *)   buf[JOB_DEQUE_CAP];
 } deque;
 
 typedef struct thread_ctx {
@@ -575,6 +577,9 @@ void sc_jobs_submit(const sc_job_desc *jobs, uint32_t n, sc_job_counter *counter
             /* Wake early in long batches so workers start stealing while we keep pushing. */
             if (i == 0 || (i & 255u) == 255u) wake_workers(n - i);
         }
+        /* Final wake: workers that went back to sleep during a long batch must see the tail
+         * (cheap when nobody sleeps: wake_workers checks the sleeper count first). */
+        if (n > 1) wake_workers(n < g_thread_slots ? n : g_thread_slots);
         return;
     }
     /* Foreign thread: locked injection queue. */
