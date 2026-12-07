@@ -5,6 +5,19 @@ Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 **Current milestone:** 1 — Skeleton (in progress)
 **Last updated:** 2026-12-05 (repo public: github.com/1stwbsm/shitcraft2, GPL-3.0)
 
+## ⏸ PAUSED 2026-12-07 (user switched to other projects)
+
+All agents told to commit WIP and stop. To resume, in order:
+1. **M1 merge** — QA gate **PASS WITH BUGS** (5 presets 0 warnings, TSan 148/148, soaks flat RSS; 8 bugs M1-001..008 filed); re-review **APPROVED w/ nits**.
+   Integration WIP on local branch `lead/integrate-m1` @ f6842f7 (worktree `.claude/worktrees/lead-integrate`): M1 rebased on main with authors reset to repo identity; sc_core.h v2 (0003 sites + 0001 prof/cvar APIs) done but **unbuilt**.
+   Left: promote 0001 platform APIs (`sc_platform_init_ex`, text sink/capture → sc_platform.h; `sc_core_request_quit/quit_requested` → sc_core.h), build all presets, ctest, ff-merge to main, push. QA decisions pending Lead OK: `gpu_offscreen_selftest_input` DISABLED; `known_bug` WILL_FAIL convention (recommend approve both).
+2. **M1c gpu-select** (`m1/engine-core/gpu-select`): GPU selection + `--offscreen/--hidden` + M1 re-review nits + QA bugs (M1-007 High `/timescale 0` soft-lock required before merge). Rebase on main after step 1.
+3. **Merge M2b mesher, M5a physics** (both approved) — shims → real core, add to tests/CMakeLists foreach.
+4. **M4a render** — fix round (code review CHANGES REQUIRED + visual critique 4/10) in progress on `m4/render-graphics/rhi-m1v2`; then re-review + re-critique. Renumber its proposal to 0009/0010 (gpu-select may take 0009).
+5. **M2a world-gen** — fix round 3 delivered @ c41913a; re-review 3 interrupted.
+6. **M1b artgen** — rework after critique 3.5/10 + code-review fixes in progress.
+Untracked `aa_before.png`, `aa_after.png`, `contact.png` in repo root are visual-critic crops (safe to delete).
+
 ## Milestones
 
 | # | Milestone | Lead agent(s) | Status | Gate (review / QA / perf / visual) |
