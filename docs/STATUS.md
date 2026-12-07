@@ -14,8 +14,8 @@ All agents told to commit WIP and stop. To resume, in order:
 2. **M1c gpu-select** (`m1/engine-core/gpu-select` @ 8047815 WIP): GPU selection + `--offscreen/--hidden` + re-review nits 1–7 **done 2. **M1c gpu-select** (`m1/engine-core/gpu-select`): GPU selection + `--offscreen/--hidden` + M1 re-review nits + QA bugs verified on both GPUs (debug only)**; proposal 0009 written. Left: full debug/tsan/relwithdebinfo, rebase, drop guarded 0003 copies, QA removes WILL_FAIL on `gpu_offscreen_selftest_input` (now passes), Windows code uncompiled; then QA bugs (M1-007 High `/timescale 0` soft-lock required before merge). Rebase on main after step 1.
 3. **Merge M2b mesher, M5a physics** (both approved) — shims → real core, add to tests/CMakeLists foreach.
 4. **M4a render** — fix round (code review CHANGES REQUIRED + visual critique 4/10) in progress on `m4/render-graphics/rhi-m1v2`; then re-review + re-critique. Renumber its proposal to 0009/0010 (gpu-select may take 0009).
-5. **M2a world-gen** — fix round 3 delivered @ c41913a; re-review 3 interrupted.
-6. **M1b artgen** — rework after critique 3.5/10 + code-review fixes in progress.
+5. **M2a world-gen** — fix round 3 delivered @ c41913a; re-review 3 **incomplete, no blockers found so far** (phantom-light + top-layer fixes hold by code read; chunked queue safe). Left: run reviewer fuzz `tests/world/review/review_light_fuzz.c` (committed, unwired), time inline parked-edit replay (up to 1M edits/column), document cross-update batch ordering vs slicing in sc_world.h; NIT global dirty hold.
+6. **M1b artgen** — round-2 rework of all 12 recipes committed WIP @ db17cb1 (`m1b/procedural-art/artgen`). Working tree has **121 half-regenerated PNGs — do not commit**; regenerate with Release `artgen --contact-sheet`, run Debug sanitizer ctest + fuzz, then re-critique. Perf 8.1/10 s (thin margin).
 Untracked `aa_before.png`, `aa_after.png`, `contact.png` in repo root are visual-critic crops (safe to delete).
 
 ## Milestones
