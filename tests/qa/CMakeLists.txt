@@ -60,11 +60,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                        PASS_REGULAR_EXPRESSION "PASS: RSS plateaued")
 endif()
 
-# SDL path without a display: SDL3's "offscreen" video driver creates a real GL 4.6 context
-# through EGL (the "dummy" driver has no GL support: SDL_CreateWindow fails). Mesa's EGL
-# loader leaks a few KiB in dlclose'd driver modules (frames unsymbolizable, so LSan
-# suppressions cannot match them): LeakSanitizer is off for these two tests; the engine's own
-# tracked-heap leak check still applies (shitcraft2 exits 3 on engine leaks).
+# GPU tests NEVER open a visible window (user requirement): every GL test runs with
+# SDL_VIDEO_DRIVER=offscreen, which creates a real GL 4.6 context through EGL without a window.
+# (The "dummy" driver has no GL: SDL_CreateWindow fails, so it is only usable for non-GL checks.)
+# GPU vendor drivers (Mesa EGL loader, libnvidia-glcore, libdbus) leak a few KiB from modules
+# that are dlclose'd before LSan runs, so their frames cannot be matched by suppressions:
+# LeakSanitizer is off for these tests; the engine's own tracked-heap leak check still applies
+# (shitcraft2 exits 3 on engine leaks). See docs/qa/README.md.
 if(NOT SC_PLATFORM_HEADLESS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set(_gpu_env "SDL_VIDEO_DRIVER=offscreen;ASAN_OPTIONS=detect_leaks=0")
   add_test(NAME gpu_offscreen_smoke
@@ -72,15 +74,15 @@ if(NOT SC_PLATFORM_HEADLESS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
                    --user-dir ${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_offscreen_smoke)
   set_tests_properties(gpu_offscreen_smoke PROPERTIES LABELS "gpu" TIMEOUT 120 ENVIRONMENT "${_gpu_env}"
                        PASS_REGULAR_EXPRESSION "platform backend: sdl3.*screenshot 1280x720.*frames 240")
-  # Input self-test through the SDL event queue (~, "/gore 3"+Enter, ~, F3).
+  # Input self-test through the SDL event queue (~, "/gore 3"+Enter, ~, F3). DISABLED until
+  # bug M1-008 is fixed: offscreen has no vsync (~1300 fps), and the outcome is timing-dependent
+  # (fails ~4 of 5 runs offscreen, ~1 of 10 even vsynced), so neither a pass nor a WILL_FAIL
+  # expectation is stable. Re-enable (drop DISABLED/known_bug) with the fix. Skip needs Lead approval.
   add_test(NAME gpu_offscreen_selftest_input
            COMMAND shitcraft2 --frames 240 --selftest-input
                    --user-dir ${CMAKE_CURRENT_BINARY_DIR}/tmp/gpu_offscreen_selftest_input)
-  # Expected failure until M1-008 is fixed (the offscreen driver has no vsync, so the frame
-  # rate is uncapped). WILL_FAIL inverts the regex result: the test turns red once the
-  # self-test passes, i.e. when the fix lands — then drop WILL_FAIL and known_bug.
   set_tests_properties(gpu_offscreen_selftest_input PROPERTIES LABELS "gpu;known_bug" TIMEOUT 120
-                       ENVIRONMENT "${_gpu_env}" WILL_FAIL TRUE
+                       ENVIRONMENT "${_gpu_env}" DISABLED TRUE
                        PASS_REGULAR_EXPRESSION "gore_level = 3, console closed, prof_overlay 1")
 endif()
 
