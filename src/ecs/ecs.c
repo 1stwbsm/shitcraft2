@@ -1,5 +1,5 @@
 /*
- * ecs.c — Archetype ECS (sc_ecs.h): SoA columns in 16 KiB chunks, cached queries,
+ * ecs.c — Archetype ECS (sc_ecs.h): SoA columns in 64 KiB chunks, cached queries,
  *         deferred structural changes through per-thread command buffers, and deterministic
  *         system scheduling by (phase, priority, registration order).
  *
@@ -7,7 +7,7 @@
  *
  * Storage
  *   - An archetype = a sorted set of component ids. Its entities live densely in chunks of
- *     16 KiB (larger only if a single entity does not fit): [entity ids][col 0][col 1]...,
+ *     64 KiB (larger only if a single entity does not fit): [entity ids][col 0][col 1]...,
  *     each column aligned to max(16, align). Rows are packed: chunk i holds rows
  *     [i*cap, (i+1)*cap), so per-chunk counts are derived, not stored. Removal swaps the last
  *     row into the hole, keeping every chunk but the last full (iteration never skips holes).
@@ -22,10 +22,16 @@
  *   - Structural API, queries, systems: main thread (asserted in debug). Iteration callbacks
  *     may run on workers via sc_ecs_query_each_chunk_parallel; structural changes are
  *     rejected (asserted) while any iteration is in progress — use command buffers.
- *   - Command buffers: one per job-system thread slot (owner-only, no lock) plus one shared
- *     buffer for foreign threads guarded by `g_foreign_lock` (leaf spinlock).
- *   - `g_next_index` is the only shared mutable state touched off-main (relaxed fetch_add:
- *     it only has to hand out unique numbers).
+ *   - Command buffers: one per job-system thread slot plus one shared buffer for foreign
+ *     threads. Every buffer has its own leaf spinlock (`sc_ecs_cmd.lock`): uncontended in
+ *     steady state (one producer), taken by main only to detach the contents (O(1) swap)
+ *     and to refill the buffer's parked recycled indices. So async (unjoined) jobs may keep
+ *     recording while main plays back.
+ *   - Shutdown rule: every producer (async jobs, foreign threads) must have stopped issuing
+ *     commands before sc_ecs_shutdown; the engine guarantees this by shutting the job system
+ *     down first.
+ *   - Besides the buffers, `g_next_index` is the only shared mutable state touched off-main
+ *     (relaxed fetch_add: it only has to hand out unique numbers).
  *
  * Determinism: destroys are applied sorted by entity index (see sc_ecs_flush_destroyed).
  *   Entities *created* from worker command buffers get schedule-dependent indices (atomic
@@ -42,12 +48,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Chunk size: 16 KiB per ARCHITECTURE §7. Overridable at build time for measurement
- * (see docs/contracts/proposals/0002-ecs-chunk-size.md). */
+/* Chunk size: 64 KiB (proposal 0002, approved by the Lead; 16 KiB measured 1.7x of a flat
+ * SoA loop vs 1.2x at 64 KiB). Overridable at build time for measurement. */
 #if defined(SC_ECS_CHUNK_KB)
 #  define ECS_CHUNK_BYTES ((uint32_t)(SC_ECS_CHUNK_KB) * 1024u)
 #else
-#  define ECS_CHUNK_BYTES 16384u
+#  define ECS_CHUNK_BYTES 65536u
 #endif
 #define ECS_MAX_ENTITIES  0xFFFFFFF0u
 #define ECS_CMD_MAX_BUFS  65u
@@ -113,11 +119,16 @@ typedef struct cmd_hdr {
     uint32_t  pad;
 } cmd_hdr;
 
+#define ECS_CMD_RESERVE 32u   /* recycled entity indices parked per buffer by main */
 struct sc_ecs_cmd {
+    atomic_flag lock;    /* uncontended in steady state; main takes it to detach/refill */
     uint8_t    *data;
     uint32_t    size, cap;
     uint32_t    count;
-    bool        shared;  /* foreign buffer: ops take g_foreign_lock */
+    uint32_t    res_count;
+    uint32_t    res_used;   /* cmd creates since the last refill (demand-driven refill) */
+    uint32_t    res_idx[ECS_CMD_RESERVE];
+    uint32_t    res_gen[ECS_CMD_RESERVE];
 };
 
 static bool               g_inited;
@@ -140,7 +151,6 @@ static uint32_t           g_system_count, g_system_cap, g_system_seq;
 static SC_ATOMIC(int32_t) g_iterating;
 static sc_ecs_cmd         g_cmd[ECS_CMD_MAX_BUFS];
 static uint32_t           g_cmd_count;           /* thread slots + 1 (foreign last) */
-static atomic_flag        g_foreign_lock = ATOMIC_FLAG_INIT;
 
 /* Chunk slab allocator (main thread only): standard chunks are carved from 2 MiB page
  * blocks (huge-page eligible; measured ~1 ms per 1M-entity pass saved vs 4 KiB pages) and
@@ -233,9 +243,9 @@ static void chunk_slabs_release(void)
 
 /* Lays out columns for `cap` entities; returns bytes needed.
  * Column starts are staggered by ECS_COL_STAGGER bytes per column: with power-of-two column
- * sizes (e.g. 256 x 32-byte transforms = 8 KiB) the columns would otherwise start at offsets
+ * sizes (e.g. 1024 x 32-byte transforms = 32 KiB) the columns would otherwise start at offsets
  * congruent mod 4 KiB, and the store stream of one column 4K-aliases the load stream of the
- * next; measured on Zen 4: 1.9x -> ~1.3x of a flat SoA loop (see bench_ecs). */
+ * next (measured on Zen 4 with 16 KiB chunks: 1.9x -> 1.7x of a flat SoA loop). */
 #define ECS_COL_STAGGER 192u
 static uint32_t layout(archetype *a, uint32_t cap)
 {
@@ -249,6 +259,8 @@ static uint32_t layout(archetype *a, uint32_t cap)
     }
     return (uint32_t)off;
 }
+
+static void query_update(sc_query *q);
 
 static archetype *arch_create(const sc_component_id *sorted, uint32_t n)
 {
@@ -289,6 +301,9 @@ static archetype *arch_create(const sc_component_id *sorted, uint32_t n)
         g_arch_cap = ncap;
     }
     g_archs[g_arch_count++] = a;
+    /* Push the new archetype into every existing query now (main thread), so queries that are
+     * iterated from workers (no lazy update off-main) never miss it. */
+    for (sc_query *q = g_queries; q; q = q->next) query_update(q);
     return a;
 }
 
@@ -450,7 +465,8 @@ sc_entity sc_ecs_create(const sc_component_id *components, uint32_t count)
     if (!g_inited) return SC_ENTITY_NULL;
     if (count && !components) return SC_ENTITY_NULL;
     uint32_t idx, gen;
-    if (g_free_count) {
+    bool recycled = g_free_count > 0;
+    if (recycled) {
         idx = g_free[--g_free_count];
         gen = g_records[idx].gen;
     } else {
@@ -459,7 +475,9 @@ sc_entity sc_ecs_create(const sc_component_id *components, uint32_t count)
         gen = 1;
     }
     sc_entity e = create_at(idx, gen, components, count);
-    if (!e && g_free_count < g_free_cap) g_free[g_free_count++] = idx;   /* give it back */
+    /* Give back only indices that already had a record; a fresh index whose creation failed
+     * is simply abandoned (it may have no record to read the generation from). */
+    if (!e && recycled) g_free[g_free_count++] = idx;
     return e;
 }
 
@@ -687,8 +705,8 @@ void sc_ecs_query_destroy(sc_query *q)
 #  define ECS_PREFETCH(p) ((void)(p))
 #endif
 
-/* Touch the first lines of every queried column of the next chunk: each 16 KiB chunk starts
- * fresh hardware-prefetch streams, and priming them hides most of that ramp-up. */
+/* Touch the first lines of every queried column of the next chunk: each chunk starts fresh
+ * hardware-prefetch streams, and priming them hides part of that ramp-up. */
 static inline void prefetch_chunk(const sc_query *q, uint32_t ai, uint32_t chunk)
 {
     const archetype *a = q->archs[ai];
@@ -761,8 +779,17 @@ void sc_ecs_query_each_chunk_parallel(sc_query *q, sc_ecs_chunk_fn fn, void *use
     for (uint32_t ai = 0; ai < q->count; ++ai)
         total += (q->archs[ai]->entity_count + q->archs[ai]->cap - 1) / q->archs[ai]->cap;
     if (total <= 1) { sc_ecs_query_each_chunk(q, fn, user); return; }
-    par_item *items = SC_NEW_ARRAY(par_item, total, SC_MEM_ECS);
-    if (!items) { sc_ecs_query_each_chunk(q, fn, user); return; }
+    /* Scratch list from the calling thread's frame arena (8 bytes per chunk; reclaimed at the
+     * frame boundary). Not rewound: jobs this thread runs while waiting below may make their
+     * own frame-lifetime allocations above it. Heap fallback if no arena / arena full. */
+    sc_arena *fa = sc_frame_arena();
+    par_item *items = fa ? SC_ARENA_PUSH(fa, par_item, total) : NULL;
+    bool heap = false;
+    if (!items) {
+        items = SC_NEW_ARRAY(par_item, total, SC_MEM_ECS);
+        heap = true;
+        if (!items) { sc_ecs_query_each_chunk(q, fn, user); return; }
+    }
     uint32_t k = 0;
     for (uint32_t ai = 0; ai < q->count; ++ai) {
         uint32_t chunks = (q->archs[ai]->entity_count + q->archs[ai]->cap - 1) / q->archs[ai]->cap;
@@ -775,7 +802,7 @@ void sc_ecs_query_each_chunk_parallel(sc_query *q, sc_ecs_chunk_fn fn, void *use
     uint32_t batch = total / (threads * 4u);
     sc_jobs_parallel_for(total, batch ? batch : 1u, par_range, &pc, SC_JOB_HIGH);
     atomic_fetch_sub_explicit(&g_iterating, 1, memory_order_relaxed);
-    SC_FREE(items);
+    if (heap) SC_FREE(items);
 }
 
 uint32_t sc_ecs_query_count(sc_query *q)
@@ -791,13 +818,11 @@ uint32_t sc_ecs_query_count(sc_query *q)
 
 static void cmd_lock(sc_ecs_cmd *cb)
 {
-    /* acquire/release spinlock (leaf); only the shared foreign buffer locks. */
-    if (cb->shared) while (atomic_flag_test_and_set_explicit(&g_foreign_lock, memory_order_acquire)) sc_cpu_pause();
+    /* acquire: pairs with cmd_unlock's release, so the previous holder's appends/detach are
+     * visible. Leaf lock. */
+    while (atomic_flag_test_and_set_explicit(&cb->lock, memory_order_acquire)) sc_cpu_pause();
 }
-static void cmd_unlock(sc_ecs_cmd *cb)
-{
-    if (cb->shared) atomic_flag_clear_explicit(&g_foreign_lock, memory_order_release);
-}
+static void cmd_unlock(sc_ecs_cmd *cb) { atomic_flag_clear_explicit(&cb->lock, memory_order_release); }
 
 sc_ecs_cmd *sc_ecs_cmd_get(void)
 {
@@ -831,10 +856,19 @@ static inline uint32_t round8(uint32_t n) { return (n + 7u) & ~7u; }
 sc_entity sc_ecs_cmd_create(sc_ecs_cmd *cb, const sc_component_id *components, uint32_t count)
 {
     if (!cb || (count && !components) || count > SC_MAX_COMPONENTS) return SC_ENTITY_NULL;
-    uint32_t idx = reserve_index();
-    if (idx >= ECS_MAX_ENTITIES) return SC_ENTITY_NULL;
-    sc_entity e = ((sc_entity)1 << 32) | idx;   /* fresh indices always start at generation 1 */
     cmd_lock(cb);
+    uint32_t idx, gen;
+    if (cb->res_used < ECS_CMD_RESERVE) cb->res_used++;
+    if (cb->res_count) {          /* recycled index parked by main (keeps the index space bounded) */
+        cb->res_count--;
+        idx = cb->res_idx[cb->res_count];
+        gen = cb->res_gen[cb->res_count];
+    } else {                      /* fresh index; fresh indices always start at generation 1 */
+        idx = reserve_index();
+        gen = 1;
+        if (idx >= ECS_MAX_ENTITIES) { cmd_unlock(cb); return SC_ENTITY_NULL; }
+    }
+    sc_entity e = ((sc_entity)gen << 32) | idx;
     cmd_hdr *h = cmd_alloc(cb, (uint32_t)sizeof(cmd_hdr) + round8(count * (uint32_t)sizeof(sc_component_id)));
     if (h) {
         h->op = CMD_CREATE;
@@ -934,9 +968,23 @@ void sc_ecs_cmd_flush(void)
     ECS_MAIN_ONLY();
     ECS_NOT_ITERATING();
     for (uint32_t i = 0; i < g_cmd_count; ++i) {
-        /* count is read unlocked for the shared buffer: a racing append is simply picked up
-         * next phase (foreign producers are asynchronous by definition). */
-        if (g_cmd[i].shared || g_cmd[i].count) cmd_playback(&g_cmd[i]);
+        sc_ecs_cmd *cb = &g_cmd[i];
+        cmd_playback(cb);   /* detach under the buffer lock; cheap when empty */
+        /* Top up the parked recycled indices, demand-driven: a buffer only gets back as many
+         * as it consumed since the last refill. Buffers that never create (the common case,
+         * e.g. destroy-only jobs) never take indices, so main-thread sc_ecs_create keeps
+         * getting the same indices regardless of worker count (determinism). */
+        cmd_lock(cb);
+        uint32_t want = cb->res_used;
+        cb->res_used = 0;
+        while (want && cb->res_count < ECS_CMD_RESERVE && g_free_count) {
+            want--;
+            uint32_t idx = g_free[--g_free_count];
+            cb->res_idx[cb->res_count] = idx;
+            cb->res_gen[cb->res_count] = g_records[idx].gen;
+            cb->res_count++;
+        }
+        cmd_unlock(cb);
     }
 }
 
@@ -1005,7 +1053,7 @@ bool sc_ecs_init(void)
     if (g_cmd_count > ECS_CMD_MAX_BUFS) g_cmd_count = ECS_CMD_MAX_BUFS;
     for (uint32_t i = 0; i < ECS_CMD_MAX_BUFS; ++i) {
         memset(&g_cmd[i], 0, sizeof(g_cmd[i]));
-        g_cmd[i].shared = (i == g_cmd_count - 1);
+        atomic_flag_clear(&g_cmd[i].lock);
     }
     g_inited = true;
     SC_CC.transform      = SC_ECS_REGISTER(sc_c_transform);
@@ -1031,7 +1079,11 @@ void sc_ecs_shutdown(void)
     SC_FREE(g_free); g_free = NULL; g_free_count = g_free_cap = 0;
     SC_FREE(g_pending); g_pending = NULL; g_pending_count = g_pending_cap = 0;
     SC_FREE(g_systems); g_systems = NULL; g_system_count = g_system_cap = 0; g_system_seq = 0;
-    for (uint32_t i = 0; i < ECS_CMD_MAX_BUFS; ++i) { SC_FREE(g_cmd[i].data); memset(&g_cmd[i], 0, sizeof(g_cmd[i])); }
+    for (uint32_t i = 0; i < ECS_CMD_MAX_BUFS; ++i) {
+        SC_FREE(g_cmd[i].data);
+        memset(&g_cmd[i], 0, sizeof(g_cmd[i]));
+        atomic_flag_clear(&g_cmd[i].lock);
+    }
     g_cmd_count = 0;
     g_alive = 0;
     g_comp_count = 0;

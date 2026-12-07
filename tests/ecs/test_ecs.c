@@ -24,7 +24,7 @@
 typedef struct c_a { uint32_t v; } c_a;
 typedef struct c_b { double d[3]; } c_b;
 typedef struct c_tag { char unused[1]; } c_tag;   /* used as a tag-like small component */
-typedef struct c_big { uint8_t bytes[20000]; } c_big;   /* larger than a 16 KiB chunk */
+typedef struct c_big { uint8_t bytes[70000]; } c_big;   /* larger than a 64 KiB chunk */
 static sc_component_id A, B, TAG, BIG;
 
 static void test_register(void)
@@ -93,7 +93,7 @@ static void test_big_component(void)
     }
     sc_ecs_destroy(e[0]);
     sc_ecs_flush_destroyed();
-    CHECK(((c_big *)sc_ecs_get(e[2], BIG))->bytes[19999] == 3);
+    CHECK(((c_big *)sc_ecs_get(e[2], BIG))->bytes[sizeof(((c_big *)0)->bytes) - 1] == 3);
     sc_ecs_destroy(e[1]);
     sc_ecs_destroy(e[2]);
     sc_ecs_flush_destroyed();
