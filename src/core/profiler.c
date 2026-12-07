@@ -8,11 +8,16 @@
  *     per-scope accumulators (atomic ns + call counts). The owner thread fetch_adds into them;
  *     the main thread exchanges them to zero at sc_prof_frame_mark(). All relaxed: these are
  *     independent statistics, nothing else is published through them.
- *   - Capture: on sc_prof_capture_begin the main thread allocates a fresh event buffer per
- *     registered thread and publishes it (release) before raising `g_capture_on` (release).
- *     Only the owner thread appends to its buffer: it writes the event, then publishes the
- *     count with release; the exporter reads the count with acquire and only events below it.
- *     Buffers are never reused or freed until shutdown, so late writers never race a reader.
+ *   - Capture: each registered thread owns ONE event buffer, allocated by main on the first
+ *     capture and published (release) before `g_capture_on` is raised (release); it is reused
+ *     by every later capture and freed at shutdown (bounded memory however many captures run).
+ *     Each capture bumps `g_capture_gen`. Only the owner thread writes its buffer: when it
+ *     sees a new generation it resets `count` itself, then publishes `gen` (release); it then
+ *     writes each event and publishes `count` (release). The exporter (main, only while no
+ *     capture is active) reads `gen` (acquire) and ignores buffers from older generations,
+ *     then reads `count` (acquire) and only events below it. A late writer that saw
+ *     `g_capture_on` just before it dropped writes only at/above the published count, which
+ *     the exporter never reads.
  * Thread-safety: begin/end/register any thread. frame_mark, frame_stats, capture, export:
  *   main thread. Locks: `g_lock` (leaf spinlock) guards scope-name and thread registration.
  */
@@ -32,7 +37,7 @@ typedef struct prof_buffer {
     prof_event          *events;
     uint32_t             cap;
     SC_ATOMIC(uint32_t)  count;
-    struct prof_buffer  *next_retired;
+    SC_ATOMIC(uint32_t)  gen;    /* capture generation the contents belong to (owner writes) */
 } prof_buffer;
 
 typedef struct prof_thread {
@@ -54,7 +59,7 @@ static SC_ATOMIC(bool)    g_capture_on;
 static SC_ATOMIC(uint32_t) g_frame_counter;
 static uint32_t           g_capture_end_frame;
 static uint64_t           g_capture_start_ticks;
-static prof_buffer       *g_retired;
+static SC_ATOMIC(uint32_t) g_capture_gen;
 static char               g_capture_export_path[512];
 
 static sc_prof_stat       g_last_stats[SC_PROF_MAX_SCOPES];
@@ -125,6 +130,18 @@ sc_prof_scope sc_prof_begin(uint32_t id)
     return s;
 }
 
+sc_prof_scope sc_prof_begin_site(sc_prof_site *site)
+{
+    /* relaxed: racing first uses both call the idempotent, internally locked registry and
+     * store the same id; nothing else is published through it. */
+    uint32_t id = atomic_load_explicit(&site->id, memory_order_relaxed);
+    if (SC_UNLIKELY(id == 0)) {
+        id = sc_prof_register(site->name);
+        atomic_store_explicit(&site->id, id, memory_order_relaxed);
+    }
+    return sc_prof_begin(id);
+}
+
 void sc_prof_end(sc_prof_scope s)
 {
     uint64_t end = sc_time_ticks();
@@ -136,6 +153,14 @@ void sc_prof_end(sc_prof_scope s)
     if (SC_UNLIKELY(atomic_load_explicit(&g_capture_on, memory_order_acquire))) {
         prof_buffer *b = atomic_load_explicit(&t->capture, memory_order_acquire);
         if (b) {
+            /* acquire: pairs with capture_begin's release so the new generation number is
+             * seen together with the buffer it applies to. */
+            uint32_t cg = atomic_load_explicit(&g_capture_gen, memory_order_acquire);
+            if (atomic_load_explicit(&b->gen, memory_order_relaxed) != cg) {   /* owner-only writer of gen */
+                atomic_store_explicit(&b->count, 0u, memory_order_relaxed);
+                /* release: the reset is ordered before the generation the exporter checks. */
+                atomic_store_explicit(&b->gen, cg, memory_order_release);
+            }
             uint32_t i = atomic_load_explicit(&b->count, memory_order_relaxed);   /* owner-only writer */
             if (i < b->cap) {
                 b->events[i] = (prof_event){ s.start_ticks, end, s.id,
@@ -215,17 +240,22 @@ void sc_prof_capture_begin(uint32_t frames)
 {
     if (atomic_load_explicit(&g_capture_on, memory_order_relaxed)) return;
     uint32_t nthreads = atomic_load_explicit(&g_thread_count, memory_order_acquire);
+    /* relaxed: main is the only writer; published by the g_capture_gen/g_capture_on releases. */
+    uint32_t gen = atomic_load_explicit(&g_capture_gen, memory_order_relaxed) + 1u;
+    if (gen == 0) gen = 1;   /* 0 = "never written" */
     for (uint32_t ti = 0; ti < nthreads; ++ti) {
+        if (atomic_load_explicit(&g_threads[ti]->capture, memory_order_relaxed)) continue;   /* reuse */
         prof_buffer *b = SC_NEW(prof_buffer, SC_MEM_CORE);
         if (!b) continue;
         b->events = SC_NEW_ARRAY(prof_event, PROF_CAPTURE_EVENTS, SC_MEM_CORE);
         b->cap = b->events ? PROF_CAPTURE_EVENTS : 0;
         atomic_init(&b->count, 0u);
-        b->next_retired = g_retired;
-        g_retired = b;
+        atomic_init(&b->gen, 0u);
         /* release: buffer initialised before the owner can load it (acquire). */
         atomic_store_explicit(&g_threads[ti]->capture, b, memory_order_release);
     }
+    /* release: pairs with the owner's acquire in sc_prof_end. */
+    atomic_store_explicit(&g_capture_gen, gen, memory_order_release);
     g_capture_start_ticks = sc_time_ticks();
     g_capture_end_frame = atomic_load_explicit(&g_frame_counter, memory_order_relaxed) + frames;
     atomic_store_explicit(&g_capture_on, true, memory_order_release);
@@ -245,12 +275,20 @@ bool sc_prof_export_csv(const char *abs_path)
     size_t cap = 1 << 20, len = 0;
     char *out = (char *)SC_ALLOC(cap, SC_MEM_TEMP);
     if (!out) return false;
+    if (atomic_load_explicit(&g_capture_on, memory_order_relaxed)) {
+        SC_FREE(out);
+        sc_log(SC_LOG_WARN, "prof", "export refused: capture still running");
+        return false;
+    }
+    uint32_t cg = atomic_load_explicit(&g_capture_gen, memory_order_relaxed);   /* main-only writer */
     len += (size_t)snprintf(out, cap, "thread,scope,frame,start_us,dur_us\n");
     uint32_t nthreads = atomic_load_explicit(&g_thread_count, memory_order_acquire);
     for (uint32_t ti = 0; ti < nthreads; ++ti) {
         prof_thread *t = g_threads[ti];
         prof_buffer *b = atomic_load_explicit(&t->capture, memory_order_acquire);
         if (!b) continue;
+        /* acquire: pairs with the owner's release of gen (its count reset is visible). */
+        if (atomic_load_explicit(&b->gen, memory_order_acquire) != cg) continue;   /* stale: no scope this capture */
         uint32_t n = atomic_load_explicit(&b->count, memory_order_acquire);
         for (uint32_t i = 0; i < n; ++i) {
             const prof_event *e = &b->events[i];
@@ -293,14 +331,13 @@ void sc_prof_shutdown(void)
     g_gpu_last_ms = 0.0;
     /* All other threads have been joined. */
     atomic_store_explicit(&g_capture_on, false, memory_order_relaxed);
-    while (g_retired) {
-        prof_buffer *n = g_retired->next_retired;
-        SC_FREE(g_retired->events);
-        SC_FREE(g_retired);
-        g_retired = n;
-    }
     uint32_t nthreads = atomic_load_explicit(&g_thread_count, memory_order_relaxed);
-    for (uint32_t i = 0; i < nthreads; ++i) { SC_FREE(g_threads[i]); g_threads[i] = NULL; }
+    for (uint32_t i = 0; i < nthreads; ++i) {
+        prof_buffer *b = atomic_load_explicit(&g_threads[i]->capture, memory_order_relaxed);
+        if (b) { SC_FREE(b->events); SC_FREE(b); }
+        SC_FREE(g_threads[i]);
+        g_threads[i] = NULL;
+    }
     atomic_store_explicit(&g_thread_count, 0u, memory_order_relaxed);
     /* Scope ids are cached in call-site statics (SC_PROFILE_BEGIN) and names are static
      * strings, so the scope registry deliberately survives shutdown/re-init. */

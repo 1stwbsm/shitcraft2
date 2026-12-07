@@ -78,6 +78,22 @@ typedef struct sc_prof_stat {
     double      ms_main;       /* main thread only */
     uint32_t    calls;
 } sc_prof_stat;
+/* Proposal 0003 (approved with changes; the Lead moves this into sc_core.h): a static
+ * per-call-site record. `_Atomic` is a C11 keyword, so the macro needs no <stdatomic.h>.
+ * sc_prof_begin_site registers the name on first use (relaxed load/store of `id`: the
+ * registry is internally locked and idempotent, the id is the only datum published). */
+#ifndef SC_PROF_SITE_DEFINED
+#define SC_PROF_SITE_DEFINED 1
+typedef struct sc_prof_site { const char *name; _Atomic uint32_t id; } sc_prof_site;
+sc_prof_scope sc_prof_begin_site(sc_prof_site *site);
+#endif
+#ifndef SC_PROFILE_SCOPE_BEGIN
+/* Several scopes per block: SC_PROFILE_SCOPE_BEGIN(a, "x"); ... SC_PROFILE_SCOPE_END(a); */
+#define SC_PROFILE_SCOPE_BEGIN(var, name)                                         \
+    static sc_prof_site SC_PROF_CONCAT(sc__site_, var) = { (name), 0 };          \
+    sc_prof_scope var = sc_prof_begin_site(&SC_PROF_CONCAT(sc__site_, var))
+#define SC_PROFILE_SCOPE_END(var) sc_prof_end(var)
+#endif
 void     sc_prof_init(void);
 void     sc_prof_shutdown(void);
 void     sc_prof_thread_begin(const char *thread_name);   /* registers calling thread */
@@ -182,6 +198,8 @@ typedef struct sc_timestep {
     double   dropped_sec;     /* total time discarded by the clamps */
     uint64_t total_ticks;     /* ticks handed out so far */
     uint32_t clamp_events;    /* frames where the tick clamp dropped time */
+    double   warn_wall_sec;   /* wall time accumulated since the last clamp warning */
+    uint32_t warn_suppressed; /* clamp events not yet reported (rate-limited log) */
 } sc_timestep;
 void     sc_timestep_init(sc_timestep *ts, double dt, uint32_t max_ticks);
 /* Adds frame_sec * timescale to the accumulator; returns how many ticks to run now. */
