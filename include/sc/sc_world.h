@@ -176,7 +176,7 @@ typedef void (*sc_column_unload_fn)(int32_t cx, int32_t cz, void *user);
 void sc_world_on_column_unload(sc_column_unload_fn fn, void *user);
 void sc_world_off_column_unload(sc_column_unload_fn fn, void *user);
 /* Subscriptions (dirty, column-unload) are global and survive sc_world_create/destroy;
- * unsubscribe before freeing . */
+ * unsubscribe before freeing `user`. */
 
 /* Biome ids (world-gen owns the table; names original). */
 typedef enum sc_biome {
