@@ -14,7 +14,7 @@
 #include "sc_types.h"
 #include <stdarg.h>
 
-#define SC_CORE_API_VERSION 1
+#define SC_CORE_API_VERSION 2   /* v2: proposals 0001 (promoted APIs) + 0003 (race-free profile sites) */
 
 /* =================================== Memory ======================================== */
 
@@ -102,13 +102,38 @@ void          sc_prof_frame_mark(void);
 
 #define SC_PROF_CONCAT2(a, b) a##b
 #define SC_PROF_CONCAT(a, b) SC_PROF_CONCAT2(a, b)
-/* Usage: SC_PROFILE_BEGIN("mesh_chunk"); ... SC_PROFILE_END(); (same block) */
-#define SC_PROFILE_BEGIN(name)                                              \
-    static uint32_t SC_PROF_CONCAT(sc__pid_, __LINE__) = 0;                 \
-    if (!SC_PROF_CONCAT(sc__pid_, __LINE__))                                \
-        SC_PROF_CONCAT(sc__pid_, __LINE__) = sc_prof_register(name);        \
-    sc_prof_scope sc__prof_scope = sc_prof_begin(SC_PROF_CONCAT(sc__pid_, __LINE__))
-#define SC_PROFILE_END() sc_prof_end(sc__prof_scope)
+/* v2 (proposal 0003): a static per-call-site record; the cached id is atomic (relaxed), so
+ * first use of one site on several workers at once is race-free. `_Atomic` is a C11 keyword
+ * (MSVC: /experimental:c11atomics, set project-wide in cmake/SCCompilerFlags.cmake).
+ * sc_prof_begin_site registers the name on first use; any thread. */
+#define SC_PROF_SITE_DEFINED 1
+typedef struct sc_prof_site { const char *name; _Atomic uint32_t id; } sc_prof_site;
+sc_prof_scope sc_prof_begin_site(sc_prof_site *site);
+
+/* One scope per block: SC_PROFILE_BEGIN("mesh_chunk"); ... SC_PROFILE_END(); */
+#define SC_PROFILE_BEGIN(name) SC_PROFILE_SCOPE_BEGIN(sc__prof_scope, name)
+#define SC_PROFILE_END()       SC_PROFILE_SCOPE_END(sc__prof_scope)
+/* Several scopes per block: SC_PROFILE_SCOPE_BEGIN(a, "x"); ... SC_PROFILE_SCOPE_END(a); */
+#define SC_PROFILE_SCOPE_BEGIN(var, name)                                         \
+    static sc_prof_site SC_PROF_CONCAT(sc__site_, var) = { (name), 0 };          \
+    sc_prof_scope var = sc_prof_begin_site(&SC_PROF_CONCAT(sc__site_, var))
+#define SC_PROFILE_SCOPE_END(var) sc_prof_end(var)
+
+/* v2 (proposal 0001): per-frame stats for the F3 overlay / UI, GPU pass timings from the
+ * render backend. Main thread. */
+#define SC_PROF_MAX_SCOPES 256
+typedef struct sc_prof_stat {
+    const char *name;
+    double      ms_total;      /* summed over all threads for the last completed frame */
+    double      ms_main;       /* main thread only */
+    uint32_t    calls;
+} sc_prof_stat;
+/* Copies per-scope timings of the last completed frame (sorted by ms_total desc). */
+uint32_t sc_prof_frame_stats(sc_prof_stat *out, uint32_t max);
+bool     sc_prof_overlay_enabled(void);   /* F3 overlay (cvar `prof_overlay`) */
+/* Render backend reports each GPU pass's timer-query result once per frame. */
+void     sc_prof_gpu_report(const char *pass_name, double ms);
+double   sc_prof_gpu_frame_ms(void);
 
 /* =================================== Time ========================================== */
 
@@ -156,6 +181,11 @@ bool        sc_cvar_bool(const sc_cvar *cv);
 const char *sc_cvar_string(const sc_cvar *cv);
 bool        sc_cvar_set(sc_cvar *cv, const char *value);   /* validates & clamps; main thread */
 uint32_t    sc_cvar_modified_count(const sc_cvar *cv);     /* bumps on every change */
+/* v2 (proposal 0001): enumeration for the console / settings UI. Main thread. */
+uint32_t    sc_cvar_count(void);
+sc_cvar    *sc_cvar_at(uint32_t i);
+const char *sc_cvar_name(const sc_cvar *cv);
+const char *sc_cvar_help(const sc_cvar *cv);
 
 /* Well-known cvars (registered by their owners at startup):
  *   gore_level (int 0..3, default 1, ARCHIVE)          — gore-vfx

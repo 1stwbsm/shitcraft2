@@ -60,58 +60,25 @@ const char *sc_log_level_name(sc_log_level lvl);
 void sc_time_init(void);
 
 /* ================================ profiler ========================================= */
-#define SC_PROF_MAX_SCOPES 256
-typedef struct sc_prof_stat {
-    const char *name;
-    double      ms_total;      /* summed over all threads for the last completed frame */
-    double      ms_main;       /* main thread only */
-    uint32_t    calls;
-} sc_prof_stat;
-/* Proposal 0003 (approved with changes; the Lead moves this into sc_core.h): a static
- * per-call-site record. `_Atomic` is a C11 keyword, so the macro needs no <stdatomic.h>.
- * sc_prof_begin_site registers the name on first use (relaxed load/store of `id`: the
- * registry is internally locked and idempotent, the id is the only datum published). */
-#ifndef SC_PROF_SITE_DEFINED
-#define SC_PROF_SITE_DEFINED 1
-typedef struct sc_prof_site { const char *name; _Atomic uint32_t id; } sc_prof_site;
-sc_prof_scope sc_prof_begin_site(sc_prof_site *site);
-#endif
-#ifndef SC_PROFILE_SCOPE_BEGIN
-/* Several scopes per block: SC_PROFILE_SCOPE_BEGIN(a, "x"); ... SC_PROFILE_SCOPE_END(a); */
-#define SC_PROFILE_SCOPE_BEGIN(var, name)                                         \
-    static sc_prof_site SC_PROF_CONCAT(sc__site_, var) = { (name), 0 };          \
-    sc_prof_scope var = sc_prof_begin_site(&SC_PROF_CONCAT(sc__site_, var))
-#define SC_PROFILE_SCOPE_END(var) sc_prof_end(var)
-#endif
+/* sc_prof_stat, sc_prof_site, SC_PROFILE_SCOPE_*, frame_stats, overlay_enabled, gpu_report,
+ * gpu_frame_ms: public in sc/sc_core.h (v2, proposals 0001/0003). */
 void     sc_prof_init(void);
 void     sc_prof_shutdown(void);
 void     sc_prof_thread_begin(const char *thread_name);   /* registers calling thread */
-/* Copies per-scope timings of the last completed frame (sorted by ms_total desc). main */
-uint32_t sc_prof_frame_stats(sc_prof_stat *out, uint32_t max);
 double   sc_prof_last_frame_ms(void);
 /* Capture every scope event for the next `frames` frames (into per-thread buffers). main */
 void     sc_prof_capture_begin(uint32_t frames);
 bool     sc_prof_capture_active(void);
 /* Writes "thread,scope,frame,start_us,dur_us" rows; call when capture finished. main */
 bool     sc_prof_export_csv(const char *abs_path);
-/* F3 overlay toggle (cvar `prof_overlay`). main */
-bool     sc_prof_overlay_enabled(void);
+/* F3 overlay toggle; enabled() is public (cvar `prof_overlay`). main */
 void     sc_prof_overlay_toggle(void);
-/* GPU timings are produced by the render backend's RHI timer queries. Until render-graphics
- * lands this is a stub: sc_prof_gpu_report is accepted and stored, frame_ms returns the
- * last reported total (0 when nothing reports). main */
-void     sc_prof_gpu_report(const char *pass_name, double ms);
-double   sc_prof_gpu_frame_ms(void);
 /* Capture `frames` frames, then export automatically to abs_path at the end of capture. main */
 void     sc_prof_capture_to_csv(uint32_t frames, const char *abs_path);
 
 /* ================================ cvars ============================================ */
 void        sc_cvars_init(void);
 void        sc_cvars_shutdown(void);
-uint32_t    sc_cvar_count(void);
-sc_cvar    *sc_cvar_at(uint32_t i);
-const char *sc_cvar_name(const sc_cvar *cv);
-const char *sc_cvar_help(const sc_cvar *cv);
 sc_cvar_type sc_cvar_get_type(const sc_cvar *cv);
 uint32_t    sc_cvar_flags_of(const sc_cvar *cv);
 /* Formats the current value into buf. Returns buf. */
