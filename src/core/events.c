@@ -20,6 +20,10 @@
  *     during dispatch only marks the entry; arrays are compacted after dispatch.
  *
  * Thread-safety: sc_event_emit any thread. Everything else main thread only.
+ * Shutdown rule: every producer must have stopped emitting before sc_events_shutdown —
+ *   job-system threads are joined by sc_jobs_shutdown (called first), and foreign threads
+ *   (audio, tools, tests) must be joined/stopped by their owners before that. An emit racing
+ *   shutdown is a use-after-free; emits after shutdown are dropped (not initialised).
  * Locks: per-buffer `lock` (leaf spinlocks, never nested). `g_foreign_lock` is the same kind,
  *   embedded in the foreign buffer.
  */
@@ -178,7 +182,7 @@ void sc_event_emit_now(const sc_event_header *evt)
 {
     SC_ASSERT(sc_core_is_main_thread());
     if (!validate(evt)) return;
-    uint8_t copy[SC_EVENT_MAX_SIZE] SC_ALIGN(16);
+    _Alignas(16) uint8_t copy[SC_EVENT_MAX_SIZE];
     memcpy(copy, evt, evt->size);
     sc_event_header *h = (sc_event_header *)copy;
     h->tick = sc_sim_tick_index();
@@ -311,7 +315,7 @@ void sc_events_dispatch(void)
 {
     SC_ASSERT(sc_core_is_main_thread());
     if (!sc_events__running()) return;
-    SC_PROFILE_BEGIN("events.dispatch");
+    SC_PROFILE_SCOPE_BEGIN(prof_dispatch, "events.dispatch");
     g_dispatching = true;
     int pass = 0;
     while (pass < EVT_MAX_PASSES && dispatch_pass()) pass++;
@@ -323,5 +327,5 @@ void sc_events_dispatch(void)
                    left, EVT_MAX_PASSES);
     }
     if (g_needs_compact) compact_all();
-    SC_PROFILE_END();
+    SC_PROFILE_SCOPE_END(prof_dispatch);
 }

@@ -107,10 +107,10 @@ static void demo_system(float dt, void *user)
 {
     (void)dt;
     demo_state *d = (demo_state *)user;
-    SC_PROFILE_BEGIN("demo.integrate");
+    SC_PROFILE_SCOPE_BEGIN(prof_integrate, "demo.integrate");
     sc_ecs_query_each_chunk_parallel(d->q_move, demo_copy_prev, NULL);
     sc_ecs_query_each_chunk_parallel(d->q_move, demo_integrate, NULL);
-    SC_PROFILE_END();
+    SC_PROFILE_SCOPE_END(prof_integrate);
 }
 
 static void demo_on_bounce(const sc_event_header *evt, void *user)
@@ -488,11 +488,13 @@ int main(int argc, char **argv)
     sc_log(SC_LOG_INFO, "summary", "entities %u, archetypes %u, chunks %u, state hash %016llx",
            es.entities, es.archetypes, es.chunks, (unsigned long long)demo_hash(&demo));
 
+    /* Shutdown order: stop every producer first (jobs + IO thread join here, so no async job
+     * can still emit events or record ECS commands), then events, then the ECS. */
+    sc_jobs_shutdown();
     sc_event_unsubscribe(demo.bounce_sub);
+    sc_events_shutdown();
     sc_ecs_query_destroy(demo.q_move);
     sc_ecs_shutdown();
-    sc_events_shutdown();
-    sc_jobs_shutdown();
     sc_platform_shutdown();
     size_t leaks = sc_core_shutdown(false);
     return leaks ? 3 : 0;
