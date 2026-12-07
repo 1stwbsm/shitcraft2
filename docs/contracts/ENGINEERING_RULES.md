@@ -27,3 +27,10 @@
 12. **Report** (always, at the end): what changed (files), how it was verified (exact commands and
     output, test results, profiler numbers, screenshot paths), known limitations, proposed
     contract changes, suggested follow-ups. "Done" without evidence is rejected.
+13. **Never open a visible window** (the dev box is the user's desktop; windows steal focus). Every
+    GL/windowed run by an agent, test or ctest uses `SDL_VIDEO_DRIVER=offscreen` (real GPU GL
+    context via EGL, no window) — or, once available, the engine's `--offscreen` / `SC_OFFSCREEN=1`
+    (hidden fallback: `--hidden` / `SC_HIDDEN_WINDOW=1`). Screenshots come from FBO/backbuffer
+    readback. A visible window is opened only when the user asks for one.
+14. **GPU:** the dev box has an AMD iGPU (default) and an NVIDIA RTX 4050. Report which
+    `GL_RENDERER` every GPU result came from; test on both where it matters.
