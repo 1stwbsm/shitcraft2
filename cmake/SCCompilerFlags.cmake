@@ -15,13 +15,14 @@ function(sc_target_warnings target)
 endfunction()
 
 # Sanitizers apply to every target (incl. third party) so instrumentation is consistent.
+# float-cast-overflow is listed explicitly: GCC's -fsanitize=undefined does not include it.
 if(SC_SANITIZE STREQUAL "asan")
   if(MSVC)
     add_compile_options(/fsanitize=address)
   else()
-    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all
+    add_compile_options(-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all
                         -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,undefined)
+    add_link_options(-fsanitize=address,undefined,float-cast-overflow)
   endif()
   add_compile_definitions(SC_SANITIZED=1)
 elseif(SC_SANITIZE STREQUAL "tsan")
