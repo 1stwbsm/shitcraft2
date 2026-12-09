@@ -12,9 +12,7 @@
 #include "sc/sc_platform.h"
 
 /* ---------------- lifecycle ---------------------------------------------------------- */
-/* Like sc_platform_init but selects headless mode (no window, no GL, no SDL video).
- * sc_platform_init(desc) == sc_platform_init_ex(desc, false). Main thread. */
-bool sc_platform_init_ex(const sc_window_desc *desc, bool headless);
+/* sc_platform_init_ex: public in sc/sc_platform.h (v2). */
 /* True when the build has a windowing backend (SDL3/SDL2). Null backend returns false. */
 bool sc_platform_has_window_backend(void);
 const char *sc_platform_backend_name(void);
@@ -56,15 +54,8 @@ void sc_input__text(const char *utf8);
 void sc_input__focus_lost(void);
 void sc_input__reset_all(void);
 
-/* Text/key sink for the console & UI: when set and text capture is on, key/text events go
- * to the sink and not to actions (except the console toggle). */
-typedef struct sc_input_text_sink {
-    void (*on_text)(const char *utf8, void *user);
-    void (*on_key)(int32_t scancode, bool ctrl, bool shift, void *user);   /* key presses + repeats */
-    void *user;
-} sc_input_text_sink;
-void sc_input_set_text_sink(const sc_input_text_sink *sink);
-void sc_input_set_text_capture(bool enabled);
+/* sc_input_text_sink, sc_input_set_text_sink, sc_input_set_text_capture: public in
+ * sc/sc_platform.h (v2). */
 
 /* Called by the main loop once per simulation tick before SC_PHASE_INPUT: advances script
  * playback (if any) and finalises the tick's input state. */

@@ -9,7 +9,7 @@
 
 #include "sc_types.h"
 
-#define SC_PLATFORM_API_VERSION 1
+#define SC_PLATFORM_API_VERSION 2   /* v2: proposal 0001 (init_ex, text sink/capture) */
 
 /* ---------------- window ----------------------------------------------------------- */
 typedef struct sc_window_desc {
@@ -21,6 +21,9 @@ typedef struct sc_window_desc {
 } sc_window_desc;
 
 bool  sc_platform_init(const sc_window_desc *desc);
+/* v2: like sc_platform_init but can select headless mode (no window, no GL, no SDL video).
+ * sc_platform_init(desc) == sc_platform_init_ex(desc, false). main.c / test harnesses. */
+bool  sc_platform_init_ex(const sc_window_desc *desc, bool headless);
 void  sc_platform_shutdown(void);
 bool  sc_platform_pump_events(void);          /* false when quit requested */
 void  sc_platform_swap(void);
@@ -64,6 +67,16 @@ void sc_input_bind(sc_action a, uint32_t slot, sc_input_device dev, int32_t code
 bool sc_input_save_bindings(const char *path);
 bool sc_input_load_bindings(const char *path);
 /* Scripted input for QA (replays a recorded/authored input stream deterministically). */
+/* v2: text/key sink for the console & UI. When a sink is set and text capture is on, key
+ * and text events go to the sink and not to actions (except the console toggle). Main thread. */
+typedef struct sc_input_text_sink {
+    void (*on_text)(const char *utf8, void *user);
+    void (*on_key)(int32_t scancode, bool ctrl, bool shift, void *user);   /* presses + repeats */
+    void *user;
+} sc_input_text_sink;
+void sc_input_set_text_sink(const sc_input_text_sink *sink);
+void sc_input_set_text_capture(bool enabled);
+
 bool sc_input_playback_begin(const char *script_path);
 
 /* ---------------- threads & sync --------------------------------------------------- */

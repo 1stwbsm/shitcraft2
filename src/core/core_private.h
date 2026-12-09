@@ -22,8 +22,6 @@ void     sc_core_tick_begin(void);     /* main: tick arena reset */
 void     sc_core_tick_end(void);       /* main: completed tick counter++ */
 uint64_t sc_core_frame_index(void);    /* any thread (acquire) */
 bool     sc_core_is_main_thread(void); /* any thread */
-void     sc_core_request_quit(void);   /* any thread */
-bool     sc_core_quit_requested(void); /* any thread */
 
 /* ================================ memory =========================================== */
 size_t sc_mem_tag_peak(sc_mem_tag tag);

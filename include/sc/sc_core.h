@@ -135,6 +135,11 @@ bool     sc_prof_overlay_enabled(void);   /* F3 overlay (cvar `prof_overlay`) */
 void     sc_prof_gpu_report(const char *pass_name, double ms);
 double   sc_prof_gpu_frame_ms(void);
 
+/* =================================== Quit ========================================== */
+/* v2 (proposal 0001): ask the main loop to exit after the current frame. Any thread. */
+void sc_core_request_quit(void);
+bool sc_core_quit_requested(void);
+
 /* =================================== Time ========================================== */
 
 uint64_t sc_time_ticks(void);          /* monotonic high-res counter */
