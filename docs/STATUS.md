@@ -5,16 +5,16 @@ Maintained by the Lead Architect. Updated at every hand-off, review and merge.
 **Current milestone:** 1 — Skeleton (in progress)
 **Last updated:** 2026-12-05 (repo public: github.com/1stwbsm/shitcraft2, GPL-3.0)
 
-## ⏸ PAUSED 2026-12-07 (user switched to other projects)
+## ▶ RESUMED 2026-12-18 (paused 2026-12-07) — work order
 
-All agents told to commit WIP and stop. To resume, in order:
+Agents resumed: engine-core, render-graphics, procedural-art, world-gen. Order:
 1. **M1 merge** — QA gate **PASS WITH BUGS** (5 presets 0 warnings, TSan 148/148, soaks flat RSS; 8 bugs M1-001..008 filed); re-review **APPROVED w/ nits**.
    Integration WIP on local branch `lead/integrate-m1` @ f6842f7 (worktree `.claude/worktrees/lead-integrate`): M1 rebased on main with authors reset to repo identity; sc_core.h v2 (0003 sites + 0001 prof/cvar APIs) done but **unbuilt**.
-   Left: promote 0001 platform APIs (`sc_platform_init_ex`, text sink/capture → sc_platform.h; `sc_core_request_quit/quit_requested` → sc_core.h), build all presets, ctest, ff-merge to main, push. QA decisions pending Lead OK: `gpu_offscreen_selftest_input` DISABLED; `known_bug` WILL_FAIL convention (recommend approve both).
+   Left: promote 0001 platform APIs (`sc_platform_init_ex`, text sink/capture → sc_platform.h; `sc_core_request_quit/quit_requested` → sc_core.h), build all presets, ctest, ff-merge to main, push. QA conventions approved by Lead: `gpu_offscreen_selftest_input` DISABLED until gpu-select lands; `known_bug` WILL_FAIL. API promotion done @ 2490924; five-preset gate running.
 2. **M1c gpu-select** (`m1/engine-core/gpu-select` @ 8047815 WIP): GPU selection + `--offscreen/--hidden` + re-review nits 1–7 **done 2. **M1c gpu-select** (`m1/engine-core/gpu-select`): GPU selection + `--offscreen/--hidden` + M1 re-review nits + QA bugs verified on both GPUs (debug only)**; proposal 0009 written. Left: full debug/tsan/relwithdebinfo, rebase, drop guarded 0003 copies, QA removes WILL_FAIL on `gpu_offscreen_selftest_input` (now passes), Windows code uncompiled; then QA bugs (M1-007 High `/timescale 0` soft-lock required before merge). Rebase on main after step 1.
 3. **Merge M2b mesher, M5a physics** (both approved) — shims → real core, add to tests/CMakeLists foreach.
 4. **M4a render** — fix round WIP @ a13e40d on `m4/render-graphics/rhi-m1v2`: review fixes A1, A3–A8 written but **unbuilt** (build broken: one leftover `debug_pop(x)` → `debug_pop()` at rhi_gl.c:1000). Next: build + offscreen ctest on both GPUs; A2 IBL tolerance/amortise; B1/B3 LUT sky driving sky+IBL, sun 0 below horizon; B2 GTAO + spec occlusion; B4 real white cube + labelled lamp; B5 exposure/ACES; B6 FXAA/dither/grid/depth view/PCF; B7 furnace + grey-card scenes, m4a2 shots; then re-review + re-critique. Renumber its proposal (0009 taken by gpu-select → 0010).
-5. **M2a world-gen** — fix round 3 delivered @ c41913a; re-review 3 **incomplete, no blockers found so far** (phantom-light + top-layer fixes hold by code read; chunked queue safe). Left: run reviewer fuzz `tests/world/review/review_light_fuzz.c` (committed, unwired), time inline parked-edit replay (up to 1M edits/column), document cross-update batch ordering vs slicing in sc_world.h; NIT global dirty hold.
+5. **M2a world-gen** — re-review 3 **CHANGES REQUIRED**: earlier blockers confirmed fixed (reviewer fuzz 16/16, seed spike 1.35 ms); new BLOCKING: inline parked-edit replay 16.9 ms CPU at column commit (budget 2 ms). Fix round 4 running: staged column + sliced replay; batch order vs slicing; dirty-hold scope; wire reviewer fuzz into ctest.
 6. **M1b artgen** — round-2 rework of all 12 recipes committed WIP @ db17cb1 (`m1b/procedural-art/artgen`). Working tree has **121 half-regenerated PNGs — do not commit**; regenerate with Release `artgen --contact-sheet`, run Debug sanitizer ctest + fuzz, then re-critique. Perf 8.1/10 s (thin margin).
 Untracked `aa_before.png`, `aa_after.png`, `contact.png` in repo root are visual-critic crops (safe to delete).
 
