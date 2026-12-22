@@ -17,6 +17,13 @@
           buildInputs = with pkgs; [ sdl3 libGL ];
           # Allow the -march=native determinism/bench variants (the wrapper strips it otherwise).
           shellHook = "unset NIX_ENFORCE_NO_NATIVE";
+          # AddressSanitizer intercepts dlopen, so libraries SDL3 loads at runtime are no longer
+          # found through SDL's own RUNPATH: sanitized builds need them on LD_LIBRARY_PATH.
+          # /run/opengl-driver/lib: the NVIDIA driver dlopens its own parts the same way.
+          LD_LIBRARY_PATH = "/run/opengl-driver/lib:" + pkgs.lib.makeLibraryPath (with pkgs; [
+            libGL libx11 libxext libxcursor libxi libxfixes libxrandr libxscrnsaver
+            wayland libxkbcommon libdecor
+          ]);
           # GL/EGL drivers come from the system: /run/opengl-driver (hardware.graphics).
         };
       });
