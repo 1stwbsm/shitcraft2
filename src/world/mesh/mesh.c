@@ -6,25 +6,32 @@
  *   sc_mesh_ctx is single-owner scratch (one per worker). No locks.
  *
  * Algorithm (per section):
- *   1. Classify the 34^3 padded block array once through the shared per-id table into a byte
- *      per cell (occluder bit + render layer) and two sets of 64-bit occupancy columns along
- *      each axis: "occluder" (full opaque cubes) and "opaque emitter". Bit i of a column is
- *      padded coordinate i along that axis.
- *   2. For each of the 6 face directions, opaque face visibility for a whole column is one
- *      bit operation: vis = E & ~(O >> 1) (+ faces) or E & ~(O << 1) (- faces). Set bits are
- *      scattered into per-slice 32x32 bit rows. Cutout / translucent / fluid cells (usually
- *      few) are tested per cell with their layer-specific culling rules into their own rows.
- *   3. Per slice and stream: compute a 64-bit key for every visible unit face = texture layer
- *      + the four corners' AO (2 bits) + sky light (4 bits) + block light (4 bits). Then a
- *      Lysenko-style greedy sweep over the bit rows merges rectangles of *identical* keys.
- *      Merging identical keys is exact: two adjacent visible faces share their common edge's
- *      corner values (same 2x2 neighbourhood in front of the face), so identical keys imply
- *      the values are constant along the merge direction and bilinear interpolation over the
- *      merged quad reproduces the unit faces exactly (verified against a naive mesher in
- *      tests/mesher).
- *   4. Each merged quad emits 4 packed vertices CCW-from-outside; if ao0+ao2 < ao1+ao3 the
- *      vertex order is rotated by one so the shared {0,1,2,2,3,0} index pattern splits the
- *      quad along the 1-3 diagonal (0fps.net anisotropy fix).
+ *   1. Classify (one branchless pass over the 34^3 padded ids): a per-id class byte
+ *      (occluder bit | render layer << 1) gives, per (y,z) row, 64-bit masks over x of
+ *      occluders (O) and opaque-layer emitters (E), plus one transposed occluder set with bits
+ *      over y (needed for X-face AO). Bit i = padded coordinate i.
+ *   2. Opaque face visibility is pure bit arithmetic:
+ *        +/-Y faces, slice y, row z:  E[y][z] & ~O[y+-1][z]      (bits over x)
+ *        +/-Z faces, slice z, row y:  E[y][z] & ~O[y][z+-1]      (bits over x)
+ *        +/-X faces: E[y][z] & ~(O[y][z] >> 1 or << 1), bits scattered to slice x, row z, bit y
+ *      Cutout / translucent / fluid cells (usually few) are tested per cell with their
+ *      layer-specific rules (see mesh.h, docs/mesher/MESHER.md) into their own bit rows.
+ *   3. Per slice: the occupancy rows of the plane in front of the faces give AO for 32 faces at
+ *      once, bit-sliced (2-bit AO per corner as two 32-bit planes). A 64-bit key per visible
+ *      unit face = texture layer | 4 x AO | 4 x sky | 4 x block light.
+ *   4. Lysenko-style greedy sweep over the bit rows merges rectangles of *identical* keys.
+ *      This is exact: two adjacent visible faces share their common edge's corner values (same
+ *      cells in front of that edge), so identical keys imply the values are constant along the
+ *      merge direction and the GPU's interpolation over the merged quad reproduces the unit faces
+ *      exactly. tests/mesher verifies this against a naive mesher with per-triangle
+ *      interpolation at every unit corner.
+ *   5. Each quad emits 4 packed vertices CCW-from-outside; if ao0+ao2 < ao1+ao3 the vertex
+ *      order is rotated by one so the shared {0,1,2,2,3,0} index pattern splits the quad along
+ *      the 1-3 diagonal (0fps.net anisotropy fix).
+ *
+ * Per-face axes: "bit" axis bu and "row" axis bv are X/Z for Y faces, X/Y for Z faces and Y/Z for
+ * X faces (chosen so masks come straight from x-rows). bu x bv = +d for X and Z, -d for Y; the
+ * CCW corner table is picked accordingly.
  *
  * AO rule (per vertex, from the 3 cells in front of the face around that vertex):
  *   ao = (side1 && side2) ? 0 : 3 - (side1 + side2 + corner)   (3 = unoccluded)
@@ -42,10 +49,12 @@
 #  include <intrin.h>
 static inline int mesh_ctz32(uint32_t x) { unsigned long i; _BitScanForward(&i, x); return (int)i; }
 static inline int mesh_ctz64(uint64_t x) { unsigned long i; _BitScanForward64(&i, x); return (int)i; }
+static inline int mesh_popcnt32(uint32_t x) { return (int)__popcnt(x); }
 static inline int mesh_popcnt64(uint64_t x) { return (int)__popcnt64(x); }
 #else
 static inline int mesh_ctz32(uint32_t x) { return __builtin_ctz(x); }
 static inline int mesh_ctz64(uint64_t x) { return __builtin_ctzll(x); }
+static inline int mesh_popcnt32(uint32_t x) { return __builtin_popcount(x); }
 static inline int mesh_popcnt64(uint64_t x) { return __builtin_popcountll(x); }
 #endif
 
@@ -53,22 +62,23 @@ static inline int mesh_popcnt64(uint64_t x) { return __builtin_popcountll(x); }
 #define P   SC_MESH_PAD    /* 34 */
 #define INTERIOR_BITS 0x1FFFFFFFEull   /* padded coords 1..32 */
 
-#define CLS_OCCLUDER   0x01u
-#define CLS_LAYER_SHIFT 1
-#define CLS_LAYER(c)   ((uint32_t)((c) >> CLS_LAYER_SHIFT) & 7u)
+#define CLS_OCCLUDER    0x01u
+#define CLS_LAYER(c)    ((uint32_t)(c) >> 1)
 
-#define INITIAL_QUADS  4096u
+#define INITIAL_QUADS   4096u
 
-typedef struct mesh_block_info {
-    uint8_t  layer;                    /* sc_render_layer */
-    uint8_t  occluder;                 /* full opaque cube: culls neighbours, casts AO */
-    uint16_t cull_group;               /* translucent/fluid: same layer+group => shared face culled */
-    uint16_t face_tex[SC_FACE_COUNT];  /* texture array layer per face */
-} mesh_block_info;
+/* Key layout (also the merge criterion): [0..15] tex, [16..23] ao 2 bits x corner k,
+ * [24..39] sky 4 bits x k, [40..55] block light 4 bits x k. */
+#define KEY_AO_SHIFT  16
+#define KEY_SKY_SHIFT 24
+#define KEY_BLK_SHIFT 40
 
 struct sc_mesh_tables {
-    uint32_t         count;
-    mesh_block_info *info;
+    uint32_t  count;
+    uint8_t  *cls;          /* [65536] occluder | layer << 1; ids >= count are 0 (air), so
+                               the hot classify loop needs no range check (64 KiB, shared) */
+    uint16_t *cull_group;   /* [count] translucent/fluid: same layer+group => shared face culled */
+    uint16_t *face_tex;     /* [SC_FACE_COUNT][count] texture array layer */
 };
 
 typedef struct mesh_stream_buf {
@@ -86,11 +96,12 @@ struct sc_mesh_ctx {
     uint8_t            default_light;
     uint32_t           flags;
     /* scratch */
-    uint8_t  cls[SC_MESH_PAD_VOLUME];
-    uint64_t occ_col[3][P][P];        /* [axis][p along axis+1][q along axis+2] */
-    uint64_t emit_col[3][P][P];       /* opaque-layer emitters */
-    uint32_t rows[SC_MESH_STREAM_COUNT][N][N];   /* current face: [stream][slice][v] bits over u */
-    uint64_t keys[N][N];              /* current slice: [v][u] */
+    uint64_t occx[P][P];    /* [y][z] occluders, bits over x */
+    uint64_t emitx[P][P];   /* [y][z] opaque-layer emitters, bits over x */
+    uint64_t otherx[P][P];  /* [y][z] cutout/translucent/fluid cells, bits over x */
+    uint64_t occy[P][P];    /* [z][x] occluders, bits over y */
+    uint32_t rows[SC_MESH_STREAM_COUNT][N][N];   /* current face: [stream][slice][row] bits */
+    uint64_t keys[N][N];                         /* current slice: [row][bit] */
     uint32_t other_count;
     uint32_t other_cells[N * N * N];  /* packed padded coords of non-opaque interior cells */
     /* output */
@@ -98,12 +109,40 @@ struct sc_mesh_ctx {
 };
 
 static const int32_t k_stride[3] = { 1, P * P, P };   /* x, y, z strides in padded layout */
+static const int k_bit_axis[3]   = { 1, 0, 0 };       /* bu per face axis d */
+static const int k_row_axis[3]   = { 2, 2, 1 };       /* bv per face axis d */
+static const int k_handed[3]     = { 1, 0, 1 };       /* bu x bv == +d ? */
 
-/* Corner (cu, cv) per corner index, CCW seen from outside. [neg][corner][0=u,1=v].
- * u = axis+1, v = axis+2 (mod 3) so u x v = +axis. */
-static const uint8_t k_corner_uv[2][4][2] = {
-    { {0, 0}, {1, 0}, {1, 1}, {0, 1} },   /* + face */
-    { {0, 0}, {0, 1}, {1, 1}, {1, 0} },   /* - face */
+/* Corner (cb, cr) along (bit axis, row axis) per corner index, CCW seen from the side
+ * bu x bv points to (table 0) or the opposite side (table 1). */
+static const uint8_t k_corner[2][4][2] = {
+    { {0, 0}, {1, 0}, {1, 1}, {0, 1} },
+    { {0, 0}, {0, 1}, {1, 1}, {1, 0} },
+};
+
+/* Rounded mean of n in 1..4 light samples (sum 0..60): k_light_avg[n][sum] = (2*sum+n)/(2n).
+ * Replaces 8 integer divisions per face. Generated; row 0 unused. */
+static const uint8_t k_light_avg[5][61] = {
+    { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0 },
+    { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15, 15, 15,
+      15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+      15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+      15 },
+    { 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10,
+      10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+      15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+      15 },
+    { 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 5, 6, 6, 6,
+      7, 7, 7, 8, 8, 8, 9, 9, 9, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13, 13,
+      13, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+      15 },
+    { 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
+      5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 10, 10,
+      10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15,
+      15 },
 };
 
 /* ===================================== tables ======================================= */
@@ -114,31 +153,36 @@ sc_mesh_tables *sc_mesh_tables_create(void) {
     sc_mesh_tables *t = SC_NEW(sc_mesh_tables, SC_MEM_MESH);
     if (!t) return NULL;
     t->count = count;
-    t->info = SC_NEW_ARRAY(mesh_block_info, count, SC_MEM_MESH);
-    if (!t->info) { SC_FREE(t); return NULL; }
-    memset(t->info, 0, sizeof(mesh_block_info) * count);
+    t->cls = SC_NEW_ARRAY(uint8_t, 65536u, SC_MEM_MESH);
+    t->cull_group = SC_NEW_ARRAY(uint16_t, count, SC_MEM_MESH);
+    t->face_tex = SC_NEW_ARRAY(uint16_t, (size_t)count * SC_FACE_COUNT, SC_MEM_MESH);
+    if (!t->cls || !t->cull_group || !t->face_tex) { sc_mesh_tables_destroy(t); return NULL; }
+    memset(t->cls, 0, 65536u);
+    memset(t->cull_group, 0, sizeof(uint16_t) * count);
+    memset(t->face_tex, 0, sizeof(uint16_t) * count * SC_FACE_COUNT);
     for (uint32_t id = 1; id < count; ++id) {
         const sc_block_def *def = sc_block_get((sc_block_id)id);
-        mesh_block_info *bi = &t->info[id];
         if (!def || def->layer == SC_LAYER_INVISIBLE || def->layer > SC_LAYER_FLUID) continue;
-        bi->layer      = (uint8_t)def->layer;
-        bi->occluder   = (uint8_t)(def->layer == SC_LAYER_OPAQUE && (def->flags & SC_BF_OPAQUE));
-        bi->cull_group = def->texture_set;
-        for (int f = 0; f < SC_FACE_COUNT; ++f) bi->face_tex[f] = def->texture_set;
+        const uint32_t occ = def->layer == SC_LAYER_OPAQUE && (def->flags & SC_BF_OPAQUE);
+        t->cls[id] = (uint8_t)(occ | ((uint32_t)def->layer << 1));
+        t->cull_group[id] = def->texture_set;
+        for (uint32_t f = 0; f < SC_FACE_COUNT; ++f) t->face_tex[f * count + id] = def->texture_set;
     }
     return t;
 }
 
 void sc_mesh_tables_destroy(sc_mesh_tables *t) {
     if (!t) return;
-    SC_FREE(t->info);
+    SC_FREE(t->cls);
+    SC_FREE(t->cull_group);
+    SC_FREE(t->face_tex);
     SC_FREE(t);
 }
 
 bool sc_mesh_tables_set_face_texture(sc_mesh_tables *t, sc_block_id id, sc_mesh_face face,
                                      uint16_t layer) {
     if (!t || id >= t->count || (unsigned)face >= SC_FACE_COUNT) return false;
-    t->info[id].face_tex[face] = layer;
+    t->face_tex[(uint32_t)face * t->count + id] = layer;
     return true;
 }
 
@@ -173,7 +217,7 @@ size_t sc_mesh_ctx_bytes(const sc_mesh_ctx *ctx) {
 }
 
 static bool mesh_grow(mesh_stream_buf *sb) {
-    uint32_t ncap = sb->cap_quads * 2u;
+    const uint32_t ncap = sb->cap_quads * 2u;
     sc_mesh_vertex *nv = (sc_mesh_vertex *)SC_REALLOC(sb->verts,
                                                       (size_t)ncap * 4u * sizeof(sc_mesh_vertex),
                                                       SC_MEM_MESH);
@@ -185,189 +229,303 @@ static bool mesh_grow(mesh_stream_buf *sb) {
 
 /* ===================================== classify ===================================== */
 
-static void mesh_classify(sc_mesh_ctx *ctx) {
-    const mesh_block_info *info = ctx->tables->info;
-    const uint32_t count = ctx->tables->count;
-    const sc_block_id *blocks = ctx->blocks;
-    memset(ctx->occ_col, 0, sizeof(ctx->occ_col));
-    memset(ctx->emit_col, 0, sizeof(ctx->emit_col));
-    ctx->other_count = 0;
+/* Returns false when the interior can produce no geometry at all (fast exit). */
+static bool mesh_classify(sc_mesh_ctx *ctx) {
+    const uint8_t *cls_of = ctx->tables->cls;
+    const uint64_t full = (1ull << P) - 1u;
+    memset(ctx->occy, 0, sizeof(ctx->occy));
+    uint32_t layers = 0;
 
     for (int y = 0; y < P; ++y) {
-        const bool iy = (y >= 1 && y <= N);
+        const uint64_t ybit = 1ull << y;
         for (int z = 0; z < P; ++z) {
-            const bool iyz = iy && z >= 1 && z <= N;
-            const int base = SC_MESH_PIDX(0, y, z);
-            uint64_t occ_x = 0, emit_x = 0;
-            for (int x = 0; x < P; ++x) {
-                sc_block_id id = blocks[base + x];
-                if (id >= count) id = SC_BLOCK_AIR;   /* unknown ids mesh as air */
-                const mesh_block_info *bi = &info[id];
-                const uint8_t c = (uint8_t)(bi->occluder | (bi->layer << CLS_LAYER_SHIFT));
-                ctx->cls[base + x] = c;
-                if (!c) continue;
-                const uint64_t bx = 1ull << x;
-                if (bi->occluder) {
-                    occ_x |= bx;
-                    ctx->occ_col[1][z][x] |= 1ull << y;    /* axis Y: p = Z, q = X */
-                    ctx->occ_col[2][x][y] |= 1ull << z;    /* axis Z: p = X, q = Y */
+            const sc_block_id *row = ctx->blocks + SC_MESH_PIDX(0, y, z);
+            uint64_t *oy = ctx->occy[z];
+            uint64_t o = 0, e = 0, t = 0;
+            /* Uniform rows (all air, all stone, all water...) dominate real sections: detect
+             * with 64-bit word compares (34 ids = 8 x 4 ids + 2 ids) and classify once. */
+            const uint64_t pat = (uint64_t)row[0] * 0x0001000100010001ull;
+            uint64_t diff = 0;
+            for (int i = 0; i < 8; ++i) {
+                uint64_t wv;
+                memcpy(&wv, row + 4 * i, sizeof(wv));
+                diff |= wv ^ pat;
+            }
+            diff |= (uint64_t)(row[32] ^ row[0]) | (uint64_t)(row[33] ^ row[0]);
+            if (!diff) {
+                const uint32_t c = cls_of[row[0]];
+                const uint32_t layer = CLS_LAYER(c);
+                layers |= 1u << layer;
+                if (c & CLS_OCCLUDER) {
+                    o = full;
+                    for (int x = 0; x < P; ++x) oy[x] |= ybit;
                 }
-                if (bi->layer == SC_LAYER_OPAQUE) {
-                    emit_x |= bx;
-                    ctx->emit_col[1][z][x] |= 1ull << y;
-                    ctx->emit_col[2][x][y] |= 1ull << z;
-                } else if (iyz && x >= 1 && x <= N) {
-                    ctx->other_cells[ctx->other_count++] =
-                        (uint32_t)x | ((uint32_t)y << 6) | ((uint32_t)z << 12);
+                if (layer == SC_LAYER_OPAQUE) e = full;
+                else if (layer >= SC_LAYER_CUTOUT) t = full;
+            } else {
+                for (int x = 0; x < P; ++x) {
+                    const uint32_t c = cls_of[row[x]];
+                    const uint32_t layer = CLS_LAYER(c);
+                    const uint64_t oc = c & CLS_OCCLUDER;
+                    o |= oc << x;
+                    e |= (uint64_t)(layer == SC_LAYER_OPAQUE) << x;
+                    t |= (uint64_t)(layer >= SC_LAYER_CUTOUT) << x;
+                    oy[x] |= oc << y;
+                    layers |= 1u << layer;
                 }
             }
-            ctx->occ_col[0][y][z]  = occ_x;    /* axis X: p = Y, q = Z */
-            ctx->emit_col[0][y][z] = emit_x;
+            ctx->occx[y][z] = o;
+            ctx->emitx[y][z] = e;
+            ctx->otherx[y][z] = t;
         }
     }
+
+    ctx->other_count = 0;
+    uint64_t any = 0;
+    const bool has_other = (layers >> SC_LAYER_CUTOUT) != 0;
+    for (int y = 1; y <= N; ++y) {
+        for (int z = 1; z <= N; ++z) {
+            any |= ctx->emitx[y][z];
+            if (!has_other) continue;
+            uint64_t m = ctx->otherx[y][z] & INTERIOR_BITS;
+            while (m) {
+                const uint32_t x = (uint32_t)mesh_ctz64(m);
+                m &= m - 1;
+                ctx->other_cells[ctx->other_count++] = x | ((uint32_t)y << 6) | ((uint32_t)z << 12);
+            }
+        }
+    }
+    return (any & INTERIOR_BITS) || ctx->other_count;
 }
 
 /* ===================================== faces ======================================== */
 
 typedef struct mesh_face_ctx {
-    int f, d, ud, vd, neg;
-    int32_t sd, su, sv;     /* strides along d (signed toward the front), u, v */
+    int f, d, bu, bv, neg, sgn;
+    const uint8_t (*corner)[2];   /* k_corner[...] for this face */
+    int32_t sd, su, sv;           /* padded strides: toward the front cell, along bu, along bv */
+    uint32_t shd, shu, shv;       /* bit shift of each axis inside vertex.lo */
 } mesh_face_ctx;
 
-static inline uint32_t mesh_light_at(const sc_mesh_ctx *ctx, int32_t idx) {
-    return ctx->light ? ctx->light[idx] : ctx->default_light;
-}
-
-/* Key layout: [0..15] tex, [16..23] ao (2 bits x 4 corners), [24..39] sky (4 x 4),
- * [40..55] block light (4 x 4). Corner k occupies sub-field k. */
-static uint64_t mesh_face_key(const sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stream,
-                              int s, int u, int v) {
-    int c[3];
-    c[fc->d] = s + 1; c[fc->ud] = u + 1; c[fc->vd] = v + 1;
-    const int32_t idx = SC_MESH_PIDX(c[0], c[1], c[2]);
-    const int32_t front = idx + fc->sd;
-    const uint8_t *cls = ctx->cls;
-    sc_block_id id = ctx->blocks[idx];
-    const uint64_t tex = ctx->tables->info[id < ctx->tables->count ? id : 0].face_tex[fc->f];
+/* Computes the merge key of every visible face in slice s (rows[r] bit b). fr[w] = occluder
+ * row (bits over padded bu) of the plane in front of the faces at padded row coordinate w. */
+static void mesh_slice_keys(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stream, int s,
+                            const uint32_t *rows, const uint64_t *fr) {
+    const sc_mesh_tables *t = ctx->tables;
+    const uint16_t *ftex = t->face_tex + (size_t)fc->f * t->count;
+    const uint32_t count = t->count;
+    const sc_block_id *blocks = ctx->blocks;
+    const uint8_t *light = ctx->light;
     const bool do_ao = stream <= SC_MESH_STREAM_CUTOUT;
-
-    uint64_t key = tex;
-    if (!ctx->light) {
-        const uint64_t sky = (uint64_t)(ctx->default_light >> 4) * 0x1111u;
-        const uint64_t blk = (uint64_t)(ctx->default_light & 15u) * 0x1111u;
-        key |= (sky << 24) | (blk << 40);
-        if (!do_ao) return key | (0xFFull << 16);
+    uint64_t const_bits = 0;
+    if (!light) {
+        const_bits |= ((uint64_t)(ctx->default_light >> 4) * 0x1111u) << KEY_SKY_SHIFT;
+        const_bits |= ((uint64_t)(ctx->default_light & 15u) * 0x1111u) << KEY_BLK_SHIFT;
     }
-    for (int k = 0; k < 4; ++k) {
-        const int32_t du = k_corner_uv[fc->neg][k][0] ? fc->su : -fc->su;
-        const int32_t dv = k_corner_uv[fc->neg][k][1] ? fc->sv : -fc->sv;
-        const uint32_t s1 = cls[front + du] & CLS_OCCLUDER;
-        const uint32_t s2 = cls[front + dv] & CLS_OCCLUDER;
-        const uint32_t cc = cls[front + du + dv] & CLS_OCCLUDER;
-        uint32_t ao = 3;
-        if (do_ao) ao = (s1 & s2) ? 0u : 3u - (s1 + s2 + cc);
-        key |= (uint64_t)ao << (16 + 2 * k);
-        if (ctx->light) {
-            uint32_t l = ctx->light[front];
-            uint32_t sky = l >> 4, blk = l & 15u, n = 1;
-            if (!s1) { l = ctx->light[front + du]; sky += l >> 4; blk += l & 15u; ++n; }
-            if (!s2) { l = ctx->light[front + dv]; sky += l >> 4; blk += l & 15u; ++n; }
-            if (!(s1 & s2) && !cc) {
-                l = ctx->light[front + du + dv]; sky += l >> 4; blk += l & 15u; ++n;
+    if (!do_ao) const_bits |= 0xFFull << KEY_AO_SHIFT;
+
+    for (int r = 0; r < N; ++r) {
+        uint32_t bits = rows[r];
+        if (!bits) continue;
+        /* bit-sliced side/side/corner occupancy and AO for the 32 faces of this row */
+        uint32_t s1m[4], s2m[4], cm[4], aolo[4], aohi[4];
+        const uint64_t rm = fr[r], r0 = fr[r + 1], rp = fr[r + 2];
+        for (int k = 0; k < 4; ++k) {
+            const int cb = fc->corner[k][0], cr = fc->corner[k][1];
+            const uint64_t rv = cr ? rp : rm;
+            const uint32_t a = cb ? (uint32_t)(r0 >> 2) : (uint32_t)r0;
+            const uint32_t b = (uint32_t)(rv >> 1);
+            const uint32_t c = cb ? (uint32_t)(rv >> 2) : (uint32_t)rv;
+            const uint32_t both = a & b;
+            s1m[k] = a; s2m[k] = b; cm[k] = c;
+            aolo[k] = ~(a ^ b ^ c) & ~both;                    /* 3 - count, low bit  */
+            aohi[k] = ~((a & b) | (a & c) | (b & c)) & ~both;  /* 3 - count, high bit */
+        }
+        const int32_t rowbase = (s + 1) * k_stride[fc->d] + (r + 1) * fc->sv + fc->su;
+        uint64_t *krow = ctx->keys[r];
+        while (bits) {
+            const int b = mesh_ctz32(bits);
+            bits &= bits - 1;
+            const int32_t idx = rowbase + b * fc->su;
+            const uint32_t id = blocks[idx];
+            uint64_t key = ftex[id < count ? id : 0u] | const_bits;
+            if (do_ao) {
+                for (int k = 0; k < 4; ++k) {
+                    const uint64_t ao = ((aolo[k] >> b) & 1u) | (((aohi[k] >> b) & 1u) << 1);
+                    key |= ao << (KEY_AO_SHIFT + 2 * k);
+                }
             }
-            sky = (2u * sky + n) / (2u * n);
-            blk = (2u * blk + n) / (2u * n);
-            key |= (uint64_t)sky << (24 + 4 * k);
-            key |= (uint64_t)blk << (40 + 4 * k);
+            if (light) {
+                const int32_t front = idx + fc->sd;
+                for (int k = 0; k < 4; ++k) {
+                    const int32_t du = fc->corner[k][0] ? fc->su : -fc->su;
+                    const int32_t dv = fc->corner[k][1] ? fc->sv : -fc->sv;
+                    const uint32_t s1 = (s1m[k] >> b) & 1u, s2 = (s2m[k] >> b) & 1u, cc = (cm[k] >> b) & 1u;
+                    uint32_t l = light[front];
+                    uint32_t sky = l >> 4, blk = l & 15u, n = 1;
+                    if (!s1) { l = light[front + du]; sky += l >> 4; blk += l & 15u; ++n; }
+                    if (!s2) { l = light[front + dv]; sky += l >> 4; blk += l & 15u; ++n; }
+                    if (!(s1 & s2) && !cc) {
+                        l = light[front + du + dv]; sky += l >> 4; blk += l & 15u; ++n;
+                    }
+                    key |= (uint64_t)k_light_avg[n][sky] << (KEY_SKY_SHIFT + 4 * k);
+                    key |= (uint64_t)k_light_avg[n][blk] << (KEY_BLK_SHIFT + 4 * k);
+                }
+            }
+            krow[b] = key;
         }
     }
-    return key;
 }
 
-static bool mesh_emit_quad(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stream, int s,
-                           int u0, int v0, int w, int h, uint64_t key) {
-    mesh_stream_buf *sb = &ctx->out[stream];
-    if (SC_UNLIKELY(sb->quads == sb->cap_quads) && !mesh_grow(sb)) return false;
-    sc_mesh_vertex *dst = sb->verts + (size_t)sb->quads * 4u;
-    sb->quads++;
-
-    uint32_t ao[4];
-    for (int k = 0; k < 4; ++k) ao[k] = (uint32_t)(key >> (16 + 2 * k)) & 3u;
-    const int start = (ao[0] + ao[2] < ao[1] + ao[3]) ? 1 : 0;
-    const int plane = s + (fc->neg ? 0 : 1);
-
-    sc_mesh_vertex_fields vf;
-    vf.face = (uint8_t)fc->f;
-    vf.tex  = (uint16_t)(key & 0xFFFFu);
-    for (int j = 0; j < 4; ++j) {
-        const int k = (start + j) & 3;
-        int p[3];
-        p[fc->d]  = plane;
-        p[fc->ud] = u0 + k_corner_uv[fc->neg][k][0] * w;
-        p[fc->vd] = v0 + k_corner_uv[fc->neg][k][1] * h;
-        vf.x = (uint8_t)p[0]; vf.y = (uint8_t)p[1]; vf.z = (uint8_t)p[2];
-        vf.corner = (uint8_t)k;
-        vf.ao     = (uint8_t)ao[k];
-        vf.sky    = (uint8_t)((key >> (24 + 4 * k)) & 15u);
-        vf.block  = (uint8_t)((key >> (40 + 4 * k)) & 15u);
-        dst[j] = sc_mesh_vertex_pack(&vf);
-    }
-    return true;
-}
-
-/* Greedy-merges one slice of one stream. rows[v] bit u = visible face at (u, v). */
-static bool mesh_slice(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stream, int s,
-                       uint32_t *rows) {
-    uint64_t (*keys)[N] = ctx->keys;
-    for (int v = 0; v < N; ++v) {
-        uint32_t r = rows[v];
-        while (r) {
-            const int u = mesh_ctz32(r);
-            keys[v][u] = mesh_face_key(ctx, fc, stream, s, u, v);
-            r &= r - 1;
-        }
-    }
+/* Greedy-merges one slice of one stream and emits the quads. rows_in[r] bit b = visible face
+ * at (b, r). Works on a local copy of the rows and cached buffer state so the vertex stores
+ * cannot alias anything the loop reads (this halved merge+emit time in the worst case). */
+static bool mesh_slice_merge(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stream, int s,
+                             const uint32_t *rows_in) {
+    uint32_t rows[N];
+    memcpy(rows, rows_in, sizeof(rows));
+    const uint64_t (*keys)[N] = (const uint64_t (*)[N])ctx->keys;
     const bool greedy = !(ctx->flags & SC_MESH_NO_GREEDY);
-    for (int v = 0; v < N; ++v) {
-        while (rows[v]) {
-            const uint32_t row = rows[v];
-            const int u = mesh_ctz32(row);
-            const uint64_t k = keys[v][u];
+    mesh_stream_buf *sb = &ctx->out[stream];
+    sc_mesh_vertex *verts = sb->verts;
+    uint32_t quads = sb->quads, cap = sb->cap_quads;
+
+    const uint32_t shu = fc->shu, shv = fc->shv;
+    const uint32_t plane = (uint32_t)(s + (fc->neg ? 0 : 1));
+    const uint32_t base = (plane << fc->shd) | ((uint32_t)fc->f << 18);
+    uint32_t cb[4], cr[4];
+    for (int k = 0; k < 4; ++k) { cb[k] = fc->corner[k][0]; cr[k] = fc->corner[k][1]; }
+
+    for (int r = 0; r < N; ++r) {
+        while (rows[r]) {
+            const uint32_t row = rows[r];
+            const int b = mesh_ctz32(row);
+            const uint64_t key = keys[r][b];
             int w = 1, h = 1;
             if (greedy) {
-                while (u + w < N && ((row >> (u + w)) & 1u) && keys[v][u + w] == k) ++w;
+                while (b + w < N && ((row >> (b + w)) & 1u) && keys[r][b + w] == key) ++w;
             }
-            const uint32_t mask = (w == N ? 0xFFFFFFFFu : ((1u << w) - 1u)) << u;
+            const uint32_t mask = (w == N ? 0xFFFFFFFFu : ((1u << w) - 1u)) << b;
             if (greedy) {
-                for (; v + h < N; ++h) {
-                    if ((rows[v + h] & mask) != mask) break;
-                    const uint64_t *kr = keys[v + h];
+                for (; r + h < N; ++h) {
+                    if ((rows[r + h] & mask) != mask) break;
+                    const uint64_t *kr = keys[r + h] + b;
                     int i = 0;
-                    while (i < w && kr[u + i] == k) ++i;
+                    while (i < w && kr[i] == key) ++i;
                     if (i != w) break;
                 }
             }
-            for (int j = 0; j < h; ++j) rows[v + j] &= ~mask;
-            if (!mesh_emit_quad(ctx, fc, stream, s, u, v, w, h, k)) return false;
+            for (int j = 0; j < h; ++j) rows[r + j] &= ~mask;
+
+            /* ---- emit ---- */
+            if (SC_UNLIKELY(quads == cap)) {
+                sb->quads = quads;
+                if (!mesh_grow(sb)) return false;
+                verts = sb->verts;
+                cap = sb->cap_quads;
+            }
+            sc_mesh_vertex *dst = verts + (size_t)quads * 4u;
+            ++quads;
+            const uint32_t aob = (uint32_t)(key >> KEY_AO_SHIFT) & 0xFFu;
+            const uint32_t org = base + ((uint32_t)b << shu) + ((uint32_t)r << shv);
+            const uint32_t wu = (uint32_t)w << shu, hv = (uint32_t)h << shv;
+            const uint32_t tex = (uint32_t)(key & 0xFFFFu);
+            uint32_t lo[4], hi[4];
+            for (int k = 0; k < 4; ++k) {
+                lo[k] = org + cb[k] * wu + cr[k] * hv + ((uint32_t)k << 21)
+                      + (((aob >> (2 * k)) & 3u) << 23)
+                      + ((uint32_t)((key >> (KEY_SKY_SHIFT + 4 * k)) & 15u) << 25);
+                hi[k] = tex | ((uint32_t)((key >> (KEY_BLK_SHIFT + 4 * k)) & 15u) << 16);
+            }
+            /* anisotropy fix: split along the brighter diagonal (rotate start corner) */
+            const int start = ((aob & 3u) + ((aob >> 4) & 3u) < ((aob >> 2) & 3u) + ((aob >> 6) & 3u)) ? 1 : 0;
+            for (int j = 0; j < 4; ++j) {
+                const int k = (start + j) & 3;
+                dst[j].lo = lo[k];
+                dst[j].hi = hi[k];
+            }
         }
     }
+    sb->quads = quads;
     return true;
 }
 
-/* Is the face of non-opaque cell `idx` (class c) toward neighbour `nidx` visible? */
+/* Is the face of non-opaque cell `idx` toward neighbour `nidx` visible? */
 static inline bool mesh_other_face_visible(const sc_mesh_ctx *ctx, int32_t idx, int32_t nidx,
                                            uint32_t layer) {
-    const uint8_t nc = ctx->cls[nidx];
+    const sc_block_id a = ctx->blocks[idx], b = ctx->blocks[nidx];
+    const uint32_t nc = ctx->tables->cls[b];
     if (nc & CLS_OCCLUDER) return false;
     if (CLS_LAYER(nc) != layer) return true;
-    if (layer == SC_LAYER_CUTOUT) {
-        return !((ctx->flags & SC_MESH_CULL_CUTOUT_SAME) && ctx->blocks[idx] == ctx->blocks[nidx]);
+    if (layer == SC_LAYER_CUTOUT)
+        return !((ctx->flags & SC_MESH_CULL_CUTOUT_SAME) && a == b);
+    /* translucent / fluid: cull between members of the same cull group (e.g. water levels).
+     * Both ids are known-valid: an out-of-range id classifies as air and never gets here. */
+    return ctx->tables->cull_group[a] != ctx->tables->cull_group[b];
+}
+
+/* Fills ctx->rows[*] for face fc; returns the per-stream "has faces" mask and per-stream
+ * slice masks in slice_any. Adds the number of visible unit faces to *visible. */
+static uint32_t mesh_face_rows(sc_mesh_ctx *ctx, const mesh_face_ctx *fc,
+                               uint32_t slice_any[SC_MESH_STREAM_COUNT], uint32_t *visible) {
+    uint32_t used = 0;
+    uint32_t (*rows)[N] = ctx->rows[SC_MESH_STREAM_OPAQUE];
+    uint32_t sa = 0, vis_count = 0;
+    if (fc->d == 0) {
+        memset(rows, 0, sizeof(ctx->rows[0]));
+        for (int y = 1; y <= N; ++y) {
+            for (int z = 1; z <= N; ++z) {
+                const uint64_t e = ctx->emitx[y][z];
+                if (!e) continue;
+                const uint64_t o = ctx->occx[y][z];
+                uint64_t vis = e & ~(fc->neg ? (o << 1) : (o >> 1)) & INTERIOR_BITS;
+                if (!vis) continue;
+                vis_count += (uint32_t)mesh_popcnt64(vis);
+                sa |= (uint32_t)(vis >> 1);
+                const uint32_t bbit = 1u << (y - 1);
+                do {
+                    rows[mesh_ctz64(vis) - 1][z - 1] |= bbit;
+                    vis &= vis - 1;
+                } while (vis);
+            }
+        }
+    } else {
+        for (int s = 0; s < N; ++s) {
+            uint32_t any = 0;
+            for (int r = 0; r < N; ++r) {
+                uint64_t e, o;
+                if (fc->d == 1) { e = ctx->emitx[s + 1][r + 1]; o = ctx->occx[s + 1 + fc->sgn][r + 1]; }
+                else            { e = ctx->emitx[r + 1][s + 1]; o = ctx->occx[r + 1][s + 1 + fc->sgn]; }
+                const uint32_t v = (uint32_t)((e & ~o) >> 1);
+                rows[s][r] = v;
+                any |= v;
+                vis_count += (uint32_t)mesh_popcnt32(v);
+            }
+            if (any) sa |= 1u << s;
+        }
     }
-    /* translucent / fluid: cull between members of the same cull group (e.g. water levels) */
-    const mesh_block_info *info = ctx->tables->info;
-    const uint32_t count = ctx->tables->count;
-    const sc_block_id a = ctx->blocks[idx], b = ctx->blocks[nidx];
-    return info[a < count ? a : 0].cull_group != info[b < count ? b : 0].cull_group;
+    slice_any[SC_MESH_STREAM_OPAQUE] = sa;
+    if (sa) used |= 1u;
+
+    for (int st = 1; st < SC_MESH_STREAM_COUNT; ++st) slice_any[st] = 0;
+    if (ctx->other_count) {
+        for (int st = 1; st < SC_MESH_STREAM_COUNT; ++st) memset(ctx->rows[st], 0, sizeof(ctx->rows[0]));
+        for (uint32_t i = 0; i < ctx->other_count; ++i) {
+            const uint32_t pc = ctx->other_cells[i];
+            const int c[3] = { (int)(pc & 63u), (int)((pc >> 6) & 63u), (int)((pc >> 12) & 63u) };
+            const int32_t idx = SC_MESH_PIDX(c[0], c[1], c[2]);
+            const uint32_t layer = CLS_LAYER(ctx->tables->cls[ctx->blocks[idx]]);
+            if (!mesh_other_face_visible(ctx, idx, idx + fc->sd, layer)) continue;
+            const int st = (int)layer - 1;
+            const int s = c[fc->d] - 1;
+            ctx->rows[st][s][c[fc->bv] - 1] |= 1u << (c[fc->bu] - 1);
+            slice_any[st] |= 1u << s;
+            used |= 1u << st;
+            ++vis_count;
+        }
+    }
+    *visible += vis_count;
+    return used;
 }
 
 bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *out) {
@@ -383,64 +541,36 @@ bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *
         memset(ctx->out[s].face_first, 0, sizeof(ctx->out[s].face_first));
     }
 
-    mesh_classify(ctx);
-
     uint32_t visible = 0;
-    for (int f = 0; f < SC_FACE_COUNT && ok; ++f) {
-        mesh_face_ctx fc;
-        fc.f = f; fc.d = f >> 1; fc.neg = f & 1;
-        fc.ud = (fc.d + 1) % 3; fc.vd = (fc.d + 2) % 3;
-        fc.sd = fc.neg ? -k_stride[fc.d] : k_stride[fc.d];
-        fc.su = k_stride[fc.ud]; fc.sv = k_stride[fc.vd];
-        for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) ctx->out[s].face_first[f] = ctx->out[s].quads;
+    if (mesh_classify(ctx)) {
+        for (int f = 0; f < SC_FACE_COUNT && ok; ++f) {
+            mesh_face_ctx fc;
+            fc.f = f; fc.d = f >> 1; fc.neg = f & 1; fc.sgn = fc.neg ? -1 : 1;
+            fc.bu = k_bit_axis[fc.d]; fc.bv = k_row_axis[fc.d];
+            fc.corner = k_corner[fc.neg ^ (k_handed[fc.d] ? 0 : 1)];
+            fc.sd = fc.sgn * k_stride[fc.d];
+            fc.su = k_stride[fc.bu]; fc.sv = k_stride[fc.bv];
+            fc.shd = 6u * (uint32_t)fc.d; fc.shu = 6u * (uint32_t)fc.bu; fc.shv = 6u * (uint32_t)fc.bv;
+            for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) ctx->out[s].face_first[f] = ctx->out[s].quads;
 
-        uint32_t used = 0;   /* bit per stream with any visible face this direction */
-        memset(ctx->rows[SC_MESH_STREAM_OPAQUE], 0, sizeof(ctx->rows[0]));
+            uint32_t slice_any[SC_MESH_STREAM_COUNT];
+            const uint32_t used = mesh_face_rows(ctx, &fc, slice_any, &visible);
+            if (!used) continue;
 
-        /* opaque: whole-column visibility via bit ops */
-        {
-            uint32_t (*rows)[N] = ctx->rows[SC_MESH_STREAM_OPAQUE];
-            for (int p = 1; p <= N; ++p) {
-                for (int q = 1; q <= N; ++q) {
-                    const uint64_t e = ctx->emit_col[fc.d][p][q];
-                    if (!e) continue;
-                    const uint64_t o = ctx->occ_col[fc.d][p][q];
-                    uint64_t vis = e & ~(fc.neg ? (o << 1) : (o >> 1)) & INTERIOR_BITS;
-                    if (!vis) continue;
-                    visible += (uint32_t)mesh_popcnt64(vis);
-                    const uint32_t ubit = 1u << (p - 1);
-                    do {
-                        rows[mesh_ctz64(vis) - 1][q - 1] |= ubit;
-                        vis &= vis - 1;
-                    } while (vis);
-                    used |= 1u;
+            for (int st = 0; st < SC_MESH_STREAM_COUNT && ok; ++st) {
+                uint32_t sm = slice_any[st];
+                while (sm && ok) {
+                    const int s = mesh_ctz32(sm);
+                    sm &= sm - 1;
+                    /* occluder rows of the plane in front of slice s, indexed by padded bv */
+                    uint64_t fr[P];
+                    const int t = s + 1 + fc.sgn;
+                    for (int w = 0; w < P; ++w)
+                        fr[w] = fc.d == 0 ? ctx->occy[w][t] : (fc.d == 1 ? ctx->occx[t][w] : ctx->occx[w][t]);
+                    uint32_t *rows = ctx->rows[st][s];
+                    mesh_slice_keys(ctx, &fc, st, s, rows, fr);
+                    ok = mesh_slice_merge(ctx, &fc, st, s, rows);
                 }
-            }
-        }
-
-        /* cutout / translucent / fluid: per-cell rules */
-        if (ctx->other_count) {
-            for (int s = 1; s < SC_MESH_STREAM_COUNT; ++s) memset(ctx->rows[s], 0, sizeof(ctx->rows[0]));
-            for (uint32_t i = 0; i < ctx->other_count; ++i) {
-                const uint32_t pc = ctx->other_cells[i];
-                int c[3] = { (int)(pc & 63u), (int)((pc >> 6) & 63u), (int)((pc >> 12) & 63u) };
-                const int32_t idx = SC_MESH_PIDX(c[0], c[1], c[2]);
-                const uint32_t layer = CLS_LAYER(ctx->cls[idx]);
-                if (!mesh_other_face_visible(ctx, idx, idx + fc.sd, layer)) continue;
-                const int stream = (int)layer - 1;
-                ctx->rows[stream][c[fc.d] - 1][c[fc.vd] - 1] |= 1u << (c[fc.ud] - 1);
-                used |= 1u << stream;
-                ++visible;
-            }
-        }
-
-        for (int stream = 0; stream < SC_MESH_STREAM_COUNT && ok; ++stream) {
-            if (!(used & (1u << stream))) continue;
-            for (int s = 0; s < N && ok; ++s) {
-                uint32_t *rows = ctx->rows[stream][s];
-                uint32_t any = 0;
-                for (int v = 0; v < N; ++v) any |= rows[v];
-                if (any) ok = mesh_slice(ctx, &fc, stream, s, rows);
             }
         }
     }
@@ -448,8 +578,9 @@ bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *
     for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) {
         mesh_stream_buf *sb = &ctx->out[s];
         if (!ok) { sb->quads = 0; memset(sb->face_first, 0, sizeof(sb->face_first)); }
+        for (int f = 1; f <= SC_FACE_COUNT; ++f)   /* faces skipped via `continue` */
+            if (sb->face_first[f] < sb->face_first[f - 1]) sb->face_first[f] = sb->face_first[f - 1];
         sb->face_first[SC_FACE_COUNT] = sb->quads;
-        if (!ok) for (int f = 0; f < SC_FACE_COUNT; ++f) sb->face_first[f] = 0;
         out->stream[s].verts = sb->verts;
         out->stream[s].quad_count = sb->quads;
         memcpy(out->stream[s].face_first, sb->face_first, sizeof(sb->face_first));
