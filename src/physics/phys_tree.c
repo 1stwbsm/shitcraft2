@@ -337,14 +337,14 @@ static phys_aabb4 tree_fatten(const phys_tree *t, const sc_aabb *tight, sc_vec3 
 
 /* A single NaN box poisons every ancestor's union (NaN compares false) and silently hides all
  * leaves from queries, so non-finite or out-of-range boxes are refused at the door. */
-static bool tree_input_ok(const sc_aabb *tight, sc_vec3 disp)
+static bool tree_box_ok(const sc_aabb *tight)
 {
-    return phys_aabb_valid(tight, 2.0f * PHYS_COORD_LIMIT) && phys_v3_within(disp, PHYS_MAX_DISP);
+    return phys_aabb_valid(tight, 2.0f * PHYS_COORD_LIMIT);
 }
 
 int32_t phys_tree_insert(phys_tree *t, const sc_aabb *tight, uint32_t user)
 {
-    if (!tree_input_ok(tight, v3_zero())) {
+    if (!tree_box_ok(tight)) {
         SC_ASSERT(!"phys_tree_insert: non-finite or out-of-range AABB");
         phys_warn_invalid(PHYS_WARN_TREE_INSERT, "phys_tree_insert");
         return PHYS_TREE_NULL;
@@ -375,10 +375,17 @@ void phys_tree_remove(phys_tree *t, int32_t proxy)
 
 bool phys_tree_move(phys_tree *t, int32_t proxy, const sc_aabb *tight, sc_vec3 displacement)
 {
-    if (!tree_input_ok(tight, displacement)) {
-        SC_ASSERT(!"phys_tree_move: non-finite or out-of-range AABB/displacement");
+    if (proxy == PHYS_TREE_NULL) return false;      /* e.g. the proxy of a rejected insert */
+    SC_ASSERT(proxy >= 0 && proxy < t->node_capacity && node_is_leaf(&t->nodes[proxy]));
+    if (!tree_box_ok(tight)) {
+        SC_ASSERT(!"phys_tree_move: non-finite or out-of-range AABB");
         phys_warn_invalid(PHYS_WARN_TREE_MOVE, "phys_tree_move");
         return false;                                /* keep the old (valid) fat box */
+    }
+    if (!phys_v3_within(displacement, PHYS_MAX_DISP)) {
+        /* Only the fattening prediction is bad: still track the (valid) box, unpredicted. */
+        phys_warn_invalid(PHYS_WARN_TREE_DISP, "phys_tree_move: displacement (treated as zero)");
+        displacement = v3_zero();
     }
     phys_tree_node *n = &t->nodes[proxy];
     phys_aabb4 tight4 = aabb4_from(tight);

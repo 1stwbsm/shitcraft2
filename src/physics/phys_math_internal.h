@@ -48,7 +48,7 @@
 enum {
     PHYS_WARN_TREE_INSERT = 1u << 0, PHYS_WARN_TREE_MOVE = 1u << 1, PHYS_WARN_SWEEP_AABB = 1u << 2,
     PHYS_WARN_SWEEP_CAPSULE = 1u << 3, PHYS_WARN_VOXEL_COLLIDE = 1u << 4, PHYS_WARN_COLLIDE_TRUNC = 1u << 5,
-    PHYS_WARN_NARROW = 1u << 6
+    PHYS_WARN_NARROW = 1u << 6, PHYS_WARN_TREE_DISP = 1u << 7, PHYS_WARN_REGION_CAP = 1u << 8
 };
 /* Logs a warning the first time each site bit is reported (any thread). phys_common.c */
 void phys_warn_invalid(uint32_t site_bit, const char *what);

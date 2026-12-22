@@ -13,6 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Test-only helpers (declared again in test_util.c, which links against this shim). */
+size_t core_shim_live_bytes(void);
+int    core_shim_log_count(void);
+
 /* ---------------------------------- memory ----------------------------------------- */
 /* Every block carries a header just below the user pointer: size, tag and the raw pointer, so
  * any alignment works with plain malloc and per-tag live bytes can be reported. */

@@ -413,6 +413,24 @@ static void test_invalid_inputs(void)
     CHECK(phys_voxel_collide(&LIVE, &g, 0.0f, vc, 8, NULL) == 0);
     g = phys_geom_make(PHYS_SHAPE_SPHERE, v3(0.5f, 0, 0), v3(2e9f, 1.2f, 0), quat_identity());
     CHECK(phys_voxel_collide(&LIVE, &g, 0.0f, vc, 8, NULL) == 0);
+
+    /* R6: finite but extreme queries are refused by the work cap instead of hanging. */
+    double t0 = shim_now_ms();
+    sc_aabb huge = aabb_make(v3(-2000, 2, -2000), v3(2000, 3000, 2000));
+    h = phys_voxel_sweep_aabb(&LIVE, &huge, v3(90000, -90000, 90000));
+    CHECK(!h.hit && h.invalid);
+    h = phys_voxel_sweep_capsule(&LIVE, v3(0, 600, 0), v3(0, 4000, 0), 1000.0f, v3(50000, 0, 50000));
+    CHECK(!h.hit && h.invalid);
+    g = phys_geom_make(PHYS_SHAPE_BOX, v3(150, 150, 150), v3(0, 151, 0), quat_identity());
+    CHECK(phys_voxel_collide(&LIVE, &g, 0.0f, vc, 8, NULL) == 0);
+    double dt_ms = shim_now_ms() - t0;
+    CHECKF(dt_ms < 50.0, "capped queries took %.1f ms", dt_ms);
+    /* large but reasonable queries still run */
+    sc_aabb big = aabb_make(v3(-20, 3, -20), v3(20, 10, 20));
+    h = phys_voxel_sweep_aabb(&LIVE, &big, v3(0, -5, 0));
+    CHECK(h.hit && !h.invalid && h.normal.y == 1.0f);
+    h = phys_voxel_sweep_capsule(&LIVE, v3(0.5f, 3, 0.5f), v3(0.5f, 4, 0.5f), 0.3f, v3(30, 0, 30));
+    CHECK(!h.invalid);                                    /* 30 m diagonal character move */
 }
 
 static void test_collide_truncation(void)

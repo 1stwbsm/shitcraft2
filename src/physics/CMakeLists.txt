@@ -18,6 +18,9 @@ target_include_directories(sc_physics
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/../../include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(sc_physics PUBLIC c_std_17)
+if (COMMAND sc_target_warnings)          # M1 root: strict first-party warning set (+ -Werror)
+    sc_target_warnings(sc_physics)
+endif()
 
 if (TARGET sc_core)
     target_link_libraries(sc_physics PUBLIC sc_core)

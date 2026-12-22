@@ -68,15 +68,25 @@ void    phys_tree_destroy(phys_tree *t);
 
 /* Insert a proxy with its tight AABB; returns proxy id (stable until removed).
  * Non-finite / out-of-range boxes: SC_ASSERT in debug; in release PHYS_TREE_NULL is returned
- * and a warning logged once. move() likewise rejects bad input and keeps the old fat box. */
+ * and a warning logged once. move() likewise rejects a bad box (keeps the old fat box); a bad
+ * displacement is replaced by zero (logged once) and the move proceeds. move/remove of
+ * PHYS_TREE_NULL are no-ops (move returns false). */
 int32_t phys_tree_insert(phys_tree *t, const sc_aabb *tight, uint32_t user);
 void    phys_tree_remove(phys_tree *t, int32_t proxy);
 /* Update a proxy. Returns true if the leaf was re-inserted (fat box changed) — then it is
  * queued for pair finding. `displacement` is the predicted motion over the next step. */
 bool    phys_tree_move(phys_tree *t, int32_t proxy, const sc_aabb *tight, sc_vec3 displacement);
 
-SC_INLINE sc_aabb  phys_tree_fat_aabb(const phys_tree *t, int32_t proxy) { return aabb4_to(&t->nodes[proxy].box); }
-SC_INLINE uint32_t phys_tree_user(const phys_tree *t, int32_t proxy) { return t->nodes[proxy].user; }
+/* PHYS_TREE_NULL (a rejected insert) gives an empty box at the origin / user 0. */
+SC_INLINE sc_aabb phys_tree_fat_aabb(const phys_tree *t, int32_t proxy)
+{
+    if (proxy < 0 || proxy >= t->node_capacity) { sc_aabb z = { { 0, 0, 0 }, { 0, 0, 0 } }; return z; }
+    return aabb4_to(&t->nodes[proxy].box);
+}
+SC_INLINE uint32_t phys_tree_user(const phys_tree *t, int32_t proxy)
+{
+    return (proxy < 0 || proxy >= t->node_capacity) ? 0u : t->nodes[proxy].user;
+}
 
 /* AABB query: callback returns false to stop the traversal early. */
 typedef bool (*phys_tree_query_fn)(int32_t proxy, uint32_t user, void *ctx);

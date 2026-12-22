@@ -24,6 +24,8 @@
  *     coplanar blocks (no "ghost" normals).
  *   - Inputs are validated (finite, |coord| <= 2^30, extents <= PHYS_MAX_EXTENT); rejected
  *     queries report `invalid` / return 0 and log once, so NaNs never reach float->int casts.
+ *   - Work cap: a query whose slices x per-slice region exceeds PHYS_VOXEL_MAX_QUERY_CELLS
+ *     (2^20; a 100 m character sweep is ~4k) is refused the same way instead of hanging.
  *   - Initial overlaps deeper than PHYS_VOXEL_PEN_TOL are ignored by sweeps (so a stuck body can
  *     move out) and reported via start_solid; shallow ones block motion that goes deeper.
  */
@@ -35,6 +37,7 @@
 
 #define PHYS_VOXEL_TOUCH_TOL 1e-4f   /* metres: overlap smaller than this is "touching" */
 #define PHYS_VOXEL_PEN_TOL   2e-3f   /* metres: initial overlap that still blocks deeper motion */
+#define PHYS_VOXEL_MAX_QUERY_CELLS (1 << 20) /* cells one sweep/collide may visit (R6) */
 
 typedef struct phys_voxel_src {
     const sc_world_snapshot *snap;   /* NULL: live world through sc_world_get_block (main) */
@@ -43,7 +46,8 @@ typedef struct phys_voxel_src {
 typedef struct phys_sweep_hit {
     bool     hit;
     bool     start_solid;   /* started overlapping a solid cell (ignored by the sweep) */
-    bool     invalid;       /* input rejected (non-finite, beyond +-2^30, or oversized) */
+    bool     invalid;       /* input rejected (non-finite, beyond +-2^30, oversized, or the
+                             * query would visit more than PHYS_VOXEL_MAX_QUERY_CELLS cells) */
     float    t;             /* fraction of the displacement at first contact, [0,1] */
     sc_vec3  normal;        /* unit, pointing out of the voxel surface toward the mover */
     sc_vec3  point;         /* approximate contact point on the voxel surface */

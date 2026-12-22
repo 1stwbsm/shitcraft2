@@ -298,9 +298,6 @@ static void test_steady_state_no_alloc(void)
  * Debug (SC_DEBUG) asserts on such input, so the rejection path is tested in release only. */
 static void test_rejects_non_finite(void)
 {
-#if defined(SC_DEBUG)
-    printf("  (SC_DEBUG: non-finite input asserts; release rejection path not exercised)\n");
-#else
     phys_tree t;
     phys_tree_init(&t, 64, PHYS_TREE_MARGIN);
     int32_t ids[32];
@@ -312,19 +309,41 @@ static void test_rejects_non_finite(void)
     int32_t buf[64];
     qctx c = { buf, 0, 64 };
     const float nan = NAN;
+    const char *why = "";
+
+    /* R1: the NULL proxy of a rejected insert is safe to move/remove/inspect (was nodes[-1]). */
+    sc_aabb okb = aabb_make(v3(3, 0, 0), v3(3.5f, 0.5f, 0.5f));
+    CHECK(!phys_tree_move(&t, PHYS_TREE_NULL, &okb, v3(1, 0, 0)));
+    phys_tree_remove(&t, PHYS_TREE_NULL);
+    CHECK(phys_tree_user(&t, PHYS_TREE_NULL) == 0u);
+    sc_aabb z = phys_tree_fat_aabb(&t, PHYS_TREE_NULL);
+    CHECK(z.min.x == 0.0f && z.max.x == 0.0f);
+
+    /* R2: a bad displacement must not freeze a valid proxy: it is treated as zero. */
+    sc_aabb far = aabb_make(v3(50, 0, 0), v3(50.5f, 0.5f, 0.5f));
+    CHECK(phys_tree_move(&t, ids[3], &far, v3(0, nan, 0)));
+    sc_aabb fat = phys_tree_fat_aabb(&t, ids[3]);
+    CHECK(fat.min.x <= 50.0f && fat.max.x >= 50.5f && fat.max.x < 51.0f);
+    CHECK(phys_tree_move(&t, ids[4], &okb, v3(1e9f, 0, 0)));      /* over-limit: also zero */
+    CHECK(phys_tree_move(&t, ids[3], &far, v3_zero()) == false);  /* still contained: no-op */
+    CHECKF(phys_tree_validate(&t, &why) == 0, "%s", why);
+
+#if defined(SC_DEBUG)
+    printf("  (SC_DEBUG: non-finite boxes assert; release rejection path not exercised)\n");
+#else
     sc_aabb bad[4] = { aabb_make(v3(nan, 0, 0), v3(nan, 0.5f, 0.5f)), aabb_make(v3(0, 0, 0), v3(INFINITY, 1, 1)),
                        aabb_make(v3(-3e9f, 0, 0), v3(-3e9f + 1.0f, 1, 1)), aabb_make(v3(2, 0, 0), v3(1, 1, 1)) };
-    for (int i = 0; i < 4; ++i) CHECK(phys_tree_insert(&t, &bad[i], 99) == PHYS_TREE_NULL);
-    CHECK(!phys_tree_move(&t, ids[3], &bad[0], v3_zero()));
-    sc_aabb okb = aabb_make(v3(3, 0, 0), v3(3.5f, 0.5f, 0.5f));
-    CHECK(!phys_tree_move(&t, ids[3], &okb, v3(0, nan, 0)));
-    phys_tree_remove(&t, PHYS_TREE_NULL);                 /* removing a rejected insert is a no-op */
+    for (int i = 0; i < 4; ++i) {
+        int32_t p = phys_tree_insert(&t, &bad[i], 99);
+        CHECK(p == PHYS_TREE_NULL);
+        CHECK(!phys_tree_move(&t, p, &okb, v3_zero()));          /* the R1 sequence */
+    }
+    CHECK(!phys_tree_move(&t, ids[5], &bad[0], v3_zero()));
+#endif
     phys_tree_query_aabb(&t, &q, collect_cb, &c);
     CHECKF(c.n == 32, "query sees %d of 32 leaves after bad inputs", c.n);
-    const char *why = "";
     CHECKF(phys_tree_validate(&t, &why) == 0, "%s", why);
     phys_tree_destroy(&t);
-#endif
 }
 
 int main(void)

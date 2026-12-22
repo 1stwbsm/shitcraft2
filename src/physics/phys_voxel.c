@@ -150,6 +150,18 @@ static int32_t slice_count(sc_vec3 d)
     return n > 1048576.0f ? 1048576 : (int32_t)n;
 }
 
+/* Upper bound on cells a query may visit: slices x cells per slice region (+1 border).
+ * Valid-but-extreme input (huge box swept far, diagonal) would otherwise take seconds. */
+static bool region_work_ok(const sc_aabb *box, sc_vec3 disp, int32_t slices, float pad)
+{
+    double per = 1.0;
+    float dd[3] = { disp.x, disp.y, disp.z };
+    float ext[3] = { box->max.x - box->min.x, box->max.y - box->min.y, box->max.z - box->min.z };
+    for (int i = 0; i < 3; ++i)
+        per *= (double)ext[i] + (double)phys_absf(dd[i]) / (double)slices + 2.0 * (double)pad + 3.0;
+    return per * (double)slices <= (double)PHYS_VOXEL_MAX_QUERY_CELLS;
+}
+
 /* ------------------------------------------------------------------------------------ */
 /* swept AABB                                                                           */
 /* ------------------------------------------------------------------------------------ */
@@ -230,6 +242,11 @@ phys_sweep_hit phys_voxel_sweep_aabb(const phys_voxel_src *src, const sc_aabb *b
     }
     float best_t = FLT_MAX;
     int32_t n = slice_count(disp);
+    if (!region_work_ok(box, disp, n, PHYS_VOXEL_PEN_TOL)) {
+        phys_warn_invalid(PHYS_WARN_REGION_CAP, "voxel query region over PHYS_VOXEL_MAX_QUERY_CELLS");
+        h.invalid = true;
+        return h;
+    }
     vox_cache cache;
     for (int32_t k = 0; k < n; ++k) {
         float t0 = (float)k / (float)n, t1 = (float)(k + 1) / (float)n;
@@ -349,6 +366,11 @@ phys_sweep_hit phys_voxel_sweep_capsule(const phys_voxel_src *src, sc_vec3 a, sc
     float best_t = FLT_MAX;
     sc_aabb box = aabb_make(v3_sub(v3_min(a, b), v3_splat(r)), v3_add(v3_max(a, b), v3_splat(r)));
     int32_t n = slice_count(disp);
+    if (!region_work_ok(&box, disp, n, PHYS_VOXEL_PEN_TOL)) {
+        phys_warn_invalid(PHYS_WARN_REGION_CAP, "voxel query region over PHYS_VOXEL_MAX_QUERY_CELLS");
+        h.invalid = true;
+        return h;
+    }
     vox_cache cache;
     for (int32_t k = 0; k < n; ++k) {
         float t0 = (float)k / (float)n, t1 = (float)(k + 1) / (float)n;
@@ -400,6 +422,10 @@ int32_t phys_voxel_collide(const phys_voxel_src *src, const phys_geom *g, float 
     sc_aabb b = phys_geom_aabb(g);
     if (!phys_aabb_valid(&b, PHYS_MAX_EXTENT) || !(margin >= 0.0f && margin <= 1.0f)) {
         phys_warn_invalid(PHYS_WARN_VOXEL_COLLIDE, "phys_voxel_collide");
+        return 0;
+    }
+    if (!region_work_ok(&b, v3_zero(), 1, margin)) {
+        phys_warn_invalid(PHYS_WARN_REGION_CAP, "voxel query region over PHYS_VOXEL_MAX_QUERY_CELLS");
         return 0;
     }
     sc_ivec3 lo, hi;
