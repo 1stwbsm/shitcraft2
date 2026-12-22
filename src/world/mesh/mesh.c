@@ -110,6 +110,7 @@ typedef struct mesh_stream_buf {
     sc_mesh_vertex *verts;
     uint32_t        quads;
     uint32_t        cap_quads;
+    uint32_t        underused;   /* consecutive under-used calls (shrink hysteresis) */
     uint32_t        face_first[SC_FACE_COUNT + 1];
 } mesh_stream_buf;
 
@@ -244,7 +245,12 @@ size_t sc_mesh_ctx_bytes(const sc_mesh_ctx *ctx) {
 static bool mesh_grow(mesh_stream_buf *sb) {
     uint32_t ncap = sb->cap_quads * 2u;
     if (ncap > (uint32_t)SC_MESH_MAX_QUADS) ncap = (uint32_t)SC_MESH_MAX_QUADS;
-    if (ncap <= sb->cap_quads) return false;   /* unreachable: would exceed the bound */
+    if (SC_UNLIKELY(ncap <= sb->cap_quads)) {
+        /* Cannot happen: a stream holds at most SC_MESH_MAX_QUADS (one quad per face). */
+        SC_ASSERT(ncap > sb->cap_quads);
+        SC_LOG_E("mesh", "bug: stream would exceed SC_MESH_MAX_QUADS (%u quads)", sb->cap_quads);
+        return false;
+    }
     sc_mesh_vertex *nv = (sc_mesh_vertex *)SC_REALLOC(sb->verts,
                                                       (size_t)ncap * 4u * sizeof(sc_mesh_vertex),
                                                       SC_MEM_MESH);
@@ -255,11 +261,16 @@ static bool mesh_grow(mesh_stream_buf *sb) {
 }
 
 /* Shrink policy (mesh.h), applied at the end of every sc_mesh_section(): if a stream's capacity
- * exceeds 4 x initial and this call used < 1/4 of it, realloc down to the smallest
- * initial x 2^k that holds this call's quads (initial in the common case). Realloc keeps the
+ * exceeds 4 x initial and SC_MESH_SHRINK_AFTER_CALLS consecutive calls used < 1/4 of it,
+ * realloc down to the smallest initial x 2^k that holds this call's quads. Realloc keeps the
  * live output (at most cap/4 quads are copied). On failure the old buffer is kept. */
 static void mesh_shrink_policy(mesh_stream_buf *sb) {
-    if (sb->cap_quads <= 4u * INITIAL_QUADS || sb->quads >= sb->cap_quads / 4u) return;
+    if (sb->cap_quads <= 4u * INITIAL_QUADS || sb->quads >= sb->cap_quads / 4u) {
+        sb->underused = 0;
+        return;
+    }
+    if (++sb->underused < (uint32_t)SC_MESH_SHRINK_AFTER_CALLS) return;
+    sb->underused = 0;
     uint32_t ncap = INITIAL_QUADS;
     while (ncap < sb->quads) ncap *= 2u;
     sc_mesh_vertex *nv = (sc_mesh_vertex *)SC_REALLOC(sb->verts,
@@ -281,6 +292,7 @@ void sc_mesh_ctx_trim(sc_mesh_ctx *ctx) {
         sb->verts = nv;
         sb->cap_quads = INITIAL_QUADS;
         sb->quads = 0;
+        sb->underused = 0;
         memset(sb->face_first, 0, sizeof(sb->face_first));
     }
 }

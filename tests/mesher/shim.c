@@ -28,7 +28,13 @@ void *sc_mem_alloc(size_t size, size_t align, sc_mem_tag tag, const char *file, 
     return p;
 }
 
+static atomic_size_t g_fail_realloc_above;   /* 0 = off */
+
+void shim_fail_realloc_above(size_t bytes) { atomic_store(&g_fail_realloc_above, bytes); }
+
 void *sc_mem_realloc(void *p, size_t size, size_t align, sc_mem_tag tag, const char *file, int line) {
+    const size_t lim = atomic_load(&g_fail_realloc_above);
+    if (lim && size > lim) return NULL;   /* injected OOM: p stays valid, as with realloc */
     if (!p) return sc_mem_alloc(size, align, tag, file, line);
     return realloc(p, size);   /* glibc realloc keeps 16-byte alignment */
 }

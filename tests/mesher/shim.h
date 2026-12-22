@@ -24,6 +24,9 @@ enum {
 
 void shim_registry_init(void);
 long shim_live_allocs(void);      /* SC_ALLOC'd blocks not yet freed */
+/* OOM injection: sc_mem_realloc fails (returns NULL) for requests larger than `bytes`;
+ * 0 disables. Set only while no other thread is allocating. */
+void shim_fail_realloc_above(size_t bytes);
 
 /* Fake snapshot: a callback-backed box so sc_mesh_gather_snapshot can be exercised.
  * The shim implements sc_world_snapshot_get / _get_light / _copy_box on top of it. */

@@ -18,11 +18,13 @@
  *   reused across calls (no per-quad allocation; steady-state meshing allocates nothing).
  *   Growth doubles and is clamped at SC_MESH_MAX_QUADS (6 MiB per stream).
  *   Shrink policy: at the end of every sc_mesh_section(), a stream buffer whose capacity
- *   exceeds 4 x SC_MESH_INITIAL_QUADS and that this call filled to less than 1/4 is
+ *   exceeds 4 x SC_MESH_INITIAL_QUADS and that this call filled to less than 1/4 counts as
+ *   under-used. After SC_MESH_SHRINK_AFTER_CALLS consecutive under-used calls it is
  *   realloc'd down to the smallest SC_MESH_INITIAL_QUADS x 2^k holding this call's quads
- *   (output preserved). A pathological section therefore holds its memory only until the
- *   worker's next ordinary section. sc_mesh_ctx_trim() releases everything above the initial
- *   capacity right away, once the caller has copied the output.
+ *   (output preserved). Any well-used call resets the count; the hysteresis avoids
+ *   grow/shrink thrash when big and small sections alternate. A pathological section holds
+ *   its memory for at most that many further calls. sc_mesh_ctx_trim() releases everything
+ *   above the initial capacity right away, once the caller has copied the output.
  *
  * Input layout ("padded section"): SC_MESH_PAD^3 = 34^3 entries covering section-local block
  * coordinates [-1, 32] on each axis (the section plus a one-block border copied from the six
@@ -49,6 +51,7 @@
  * buffers from this: 6 indices per quad = 1 179 648 uint32 indices = 4.5 MiB. */
 #define SC_MESH_MAX_QUADS  (6 * SC_MESH_SIZE * SC_MESH_SIZE * SC_MESH_SIZE)   /* 196608 */
 #define SC_MESH_INITIAL_QUADS 4096   /* per-stream starting / shrink-back capacity */
+#define SC_MESH_SHRINK_AFTER_CALLS 8 /* consecutive under-used calls before a stream shrinks */
 /* Padded index; px,py,pz in [0, 33] (= section-local coordinate + 1). */
 #define SC_MESH_PIDX(px, py, pz) ((px) + SC_MESH_PAD * ((pz) + SC_MESH_PAD * (py)))
 

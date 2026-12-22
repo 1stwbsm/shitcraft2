@@ -645,41 +645,106 @@ static void t_max_quads(void) {
     tw_destroy(w);
 }
 
-/* Shrink policy: a pathological section grows a stream; the next ordinary section shrinks it
- * back to SC_MESH_INITIAL_QUADS; output stays correct; trim releases immediately. */
+/* Shrink policy with hysteresis (mesh.h): a pathological section grows the cutout stream to
+ * SC_MESH_MAX_QUADS. A medium section (6 alternating-leaf layers, 36 864 quads, < cap/4) is
+ * then meshed SC_MESH_SHRINK_AFTER_CALLS times through the naive-checked verify_section: the
+ * capacity must stay put until the last call, which shrinks (realloc keeps the live output)
+ * and must still verify exactly. trim releases immediately. */
 static void t_shrink(void) {
-    sc_mesh_ctx *ctx = sc_mesh_ctx_create(g_tables);
     tw_world *w = tw_create(32, 32, 32);
-    const size_t base = sc_mesh_ctx_bytes(ctx);
+    sc_mesh_ctx_trim(g_ctx);
+    const size_t base = sc_mesh_ctx_bytes(g_ctx);
     for (int y = 0; y < 32; ++y)
         for (int z = 0; z < 32; ++z)
             for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? B_LEAVES : B_LEAVES2);
-    tw_extract(w, 0, 0, 0, g_blocks, NULL);
-    sc_mesh_input in = { g_blocks, NULL, 0xF0, 0 };
-    sc_mesh_output o;
-    CHECK(sc_mesh_section(ctx, &in, &o), "mesh worst");
-    const size_t grown = sc_mesh_ctx_bytes(ctx);
-    CHECK(o.stream[SC_MESH_STREAM_CUTOUT].quad_count == SC_MESH_MAX_QUADS, "worst quads");
+    const sc_mesh_output *o = mesh_world(w, 0, 0, 0, false, 0);
+    const size_t grown = sc_mesh_ctx_bytes(g_ctx);
+    CHECK(o->stream[SC_MESH_STREAM_CUTOUT].quad_count == SC_MESH_MAX_QUADS, "worst quads");
     CHECK(grown <= base + (size_t)SC_MESH_MAX_QUADS * 32u, "growth clamped to MAX_QUADS (%zu)", grown - base);
-    tw_fill(w, B_AIR);
-    tw_set(w, 4, 4, 4, B_LEAVES);
-    tw_extract(w, 0, 0, 0, g_blocks, NULL);
-    CHECK(sc_mesh_section(ctx, &in, &o), "mesh small");
-    CHECK(o.stream[SC_MESH_STREAM_CUTOUT].quad_count == 6, "small after shrink: %u", o.stream[1].quad_count);
-    const size_t after = sc_mesh_ctx_bytes(ctx);
-    CHECK(after == base, "shrunk back: %zu vs %zu", after, base);
-    /* explicit trim */
+
+    for (int y = 0; y < 32; ++y)
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x)
+                tw_set(w, x, y, z, y < 6 ? (((x + y + z) & 1) ? B_LEAVES : B_LEAVES2) : B_AIR);
+    size_t before_last = 0;
+    for (int i = 0; i < SC_MESH_SHRINK_AFTER_CALLS; ++i) {
+        if (i == SC_MESH_SHRINK_AFTER_CALLS - 1) before_last = sc_mesh_ctx_bytes(g_ctx);
+        verify_section(w, 0, 0, 0, i & 1, 0, &o);   /* alternate lit/unlit; always exact */
+        CHECK(o->stream[SC_MESH_STREAM_CUTOUT].quad_count == 6u * 6u * 1024u, "medium quads %u",
+              o->stream[SC_MESH_STREAM_CUTOUT].quad_count);
+    }
+    const size_t after = sc_mesh_ctx_bytes(g_ctx);
+    CHECK(before_last == grown, "hysteresis: no shrink before call %d (%zu vs %zu)", SC_MESH_SHRINK_AFTER_CALLS,
+          before_last, grown);
+    /* shrunk to the smallest 4096*2^k >= 36 864 = 65 536 quads */
+    CHECK(after == base + (size_t)(65536 - SC_MESH_INITIAL_QUADS) * 32u, "shrunk to 65536 quads (%zu KiB)",
+          after / 1024);
+
+    /* a well-used call resets the hysteresis counter */
+    for (int y = 0; y < 32; ++y)
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? B_GLASS : B_GLASS2);
+    mesh_world(w, 0, 0, 0, false, 0);
+    sc_mesh_ctx_trim(g_ctx);
+    CHECK(sc_mesh_ctx_bytes(g_ctx) == base, "trim back to base");
+    printf("  shrink: base %zu KiB -> worst %zu KiB -> after %d medium calls %zu KiB (verified) -> trim %zu KiB\n",
+           base / 1024, grown / 1024, SC_MESH_SHRINK_AFTER_CALLS, after / 1024, sc_mesh_ctx_bytes(g_ctx) / 1024);
+    tw_destroy(w);
+}
+
+/* OOM while growing (injected via the shim): sc_mesh_section returns false, every stream is
+ * empty with face_first[6] == 0, nothing leaks (global check in main), the ctx stays usable. */
+static void t_oom(void) {
+    sc_mesh_ctx *ctx = sc_mesh_ctx_create(g_tables);
+    tw_world *w = tw_create(32, 32, 32);
     for (int y = 0; y < 32; ++y)
         for (int z = 0; z < 32; ++z)
             for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? B_GLASS : B_GLASS2);
     tw_extract(w, 0, 0, 0, g_blocks, NULL);
-    CHECK(sc_mesh_section(ctx, &in, &o), "mesh worst 2");
-    sc_mesh_ctx_trim(ctx);
-    CHECK(sc_mesh_ctx_bytes(ctx) == base, "trim");
-    printf("  shrink: ctx %zu KiB -> worst %zu KiB -> next call %zu KiB (trim ok)\n", base / 1024, grown / 1024,
-           after / 1024);
+    sc_mesh_input in = { g_blocks, NULL, 0xF0, 0 };
+    sc_mesh_output o;
+    const long live_before = shim_live_allocs();
+    shim_fail_realloc_above((size_t)1 << 20);   /* growth to 32 768 quads ok, then fail */
+    bool ok = sc_mesh_section(ctx, &in, &o);
+    shim_fail_realloc_above(0);
+    CHECK(!ok, "oom must return false");
+    CHECK(o.stats.quads == 0 && o.stats.visible_faces == 0, "oom stats empty");
+    for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s)
+        CHECK(o.stream[s].quad_count == 0 && o.stream[s].face_first[SC_FACE_COUNT] == 0, "oom stream %d", s);
+    CHECK(shim_live_allocs() == live_before, "oom leaked/lost blocks: %ld vs %ld", shim_live_allocs(), live_before);
+    ok = sc_mesh_section(ctx, &in, &o);
+    CHECK(ok && o.stream[SC_MESH_STREAM_TRANSLUCENT].quad_count == SC_MESH_MAX_QUADS, "ctx usable after oom: %u",
+          o.stream[SC_MESH_STREAM_TRANSLUCENT].quad_count);
+    printf("  oom: failed cleanly (empty output, no leak), next call %u quads\n",
+           o.stream[SC_MESH_STREAM_TRANSLUCENT].quad_count);
     tw_destroy(w);
     sc_mesh_ctx_destroy(ctx);
+}
+
+/* Light grid edge cases (from the M2b re-review probe): side+side occluders with a bright free
+ * diagonal (grid must fall back to the front cell), the same with non-occluding panels as
+ * sides (corner must be included), and vertices fully enclosed by occluders. */
+static void t_lone_corner(void) {
+    tw_world *w = tw_create(32, 32, 32);
+    memset(w->l, 0x00, 32u * 32u * 32u);
+    for (int z = 0; z < 32; ++z)
+        for (int x = 0; x < 32; ++x) tw_set(w, x, 0, z, B_STONE);
+    for (int z = 2; z < 30; z += 4)
+        for (int x = 2; x < 30; x += 4) {
+            tw_set(w, x - 1, 1, z, B_STONE);
+            tw_set(w, x, 1, z - 1, B_STONE);
+            w->l[(size_t)(x - 1) + 32u * ((size_t)(z - 1) + 32u * 1u)] = 0xFF;   /* free corner: bright */
+            w->l[(size_t)x + 32u * ((size_t)z + 32u * 1u)] = 0x31;               /* front: dim */
+        }
+    verify_section(w, 0, 0, 0, true, 0, NULL);
+    for (int z = 2; z < 30; z += 4)
+        for (int x = 2; x < 30; x += 4) tw_set(w, x - 1, 1, z, B_PANEL);
+    verify_section(w, 0, 0, 0, true, 0, NULL);
+    for (int z = 0; z < 32; ++z)
+        for (int x = 0; x < 32; ++x)
+            if ((x / 2 + z / 2) & 1) tw_set(w, x, 1, z, B_STONE);
+    verify_section(w, 0, 0, 0, true, 0, NULL);
+    tw_destroy(w);
 }
 
 /* ---- threads: independent contexts produce byte-identical output -------------------- */
@@ -747,7 +812,8 @@ int main(void) {
         { "layers", t_layers }, { "terrain_vs_naive", t_terrain_vs_naive },
         { "random_vs_naive", t_random_vs_naive }, { "seams", t_seams },
         { "face_texture", t_face_texture }, { "gather", t_gather }, { "max_quads", t_max_quads },
-        { "shrink", t_shrink }, { "threads", t_threads },
+        { "shrink", t_shrink }, { "oom", t_oom }, { "lone_corner", t_lone_corner },
+        { "threads", t_threads },
     };
     for (size_t i = 0; i < SC_ARRAY_COUNT(tests); ++i) {
         const int before = g_fails;
