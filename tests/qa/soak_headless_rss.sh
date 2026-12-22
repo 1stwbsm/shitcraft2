@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # soak_headless_rss.sh — Headless soak: runs shitcraft2 for N ticks unthrottled, samples
 # VmRSS from /proc/<pid>/status, and fails if memory does not plateau.
 #

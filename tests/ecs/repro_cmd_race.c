@@ -14,6 +14,7 @@
 #include "sc/sc_ecs.h"
 #include "sc/sc_jobs.h"
 #include "core/atomic.h"
+#include "platform/platform_private.h"
 
 typedef struct r_val { uint32_t v; } r_val;
 static sc_component_id VAL;
@@ -52,6 +53,9 @@ static void test_async_producers_vs_flush(void)
     sc_jobs_submit(d, PRODUCERS, c);
     /* Flush repeatedly while the producers are still running (never joined in between). */
     uint32_t flushes = 0;
+    /* On a loaded machine main can finish every flush before a worker wakes, which would test
+     * nothing: count flushes only once a producer is appending (ctest TIMEOUT bounds this). */
+    while (!atomic_load_explicit(&g_recorded, memory_order_relaxed)) sc_thread_yield();
     while (!sc_job_counter_done(c) && flushes < 500) {
         sc_ecs_cmd_flush();
         sc_ecs_flush_destroyed();
