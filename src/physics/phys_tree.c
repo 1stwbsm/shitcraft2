@@ -164,11 +164,55 @@ static int32_t tree_balance(phys_tree *t, int32_t ia)
     return ia;
 }
 
+/*
+ * SAH rotation (Kopta et al. 2012, "Fast, Effective BVH Updates for Animated Scenes"; as in
+ * Box2D v3): at node A = {B, C} try swapping B with a grandchild under C (or C with one under
+ * B). A's box is unchanged; the swap pays off when the re-formed inner node shrinks. A swap is
+ * accepted only if both touched nodes stay AVL-balanced, so the height guarantee holds; pure
+ * height rotations alone scramble spatial coherence (area ratio ~150 vs ~30 with this).
+ */
+static void tree_sah_rotate(phys_tree *t, int32_t ia)
+{
+    phys_tree_node *A = &t->nodes[ia];
+    if (A->height < 2) return;
+    int32_t best_inner = -1, best_out = -1, best_in = -1;   /* inner node, child of A to move in, grandchild to move out */
+    float best_gain = 0.0f;
+    for (int side = 0; side < 2; ++side) {
+        int32_t ib = side == 0 ? A->child1 : A->child2;       /* stays a direct child, gets swapped */
+        int32_t ic = side == 0 ? A->child2 : A->child1;       /* inner node whose child is swapped */
+        const phys_tree_node *C = &t->nodes[ic];
+        if (node_is_leaf(C)) continue;
+        float area_c = aabb4_half_area(&C->box);
+        for (int g = 0; g < 2; ++g) {
+            int32_t igo = g == 0 ? C->child1 : C->child2;     /* grandchild that moves up */
+            int32_t igs = g == 0 ? C->child2 : C->child1;     /* grandchild that stays */
+            /* new C = {B, gs}; new A = {go, C'} */
+            int32_t hb = t->nodes[ib].height, hgs = t->nodes[igs].height, hgo = t->nodes[igo].height;
+            int32_t hc_new = 1 + (hb > hgs ? hb : hgs);
+            if (hb - hgs > 1 || hgs - hb > 1) continue;
+            if (hgo - hc_new > 1 || hc_new - hgo > 1) continue;
+            phys_aabb4 u = aabb4_union(&t->nodes[ib].box, &t->nodes[igs].box);
+            float gain = area_c - aabb4_half_area(&u);
+            if (gain > best_gain) { best_gain = gain; best_inner = ic; best_out = igo; best_in = ib; }
+        }
+    }
+    if (best_inner < 0 || best_gain <= 1e-6f * aabb4_half_area(&A->box)) return;
+    phys_tree_node *C = &t->nodes[best_inner];
+    /* swap best_in (child of A) with best_out (child of C) */
+    if (A->child1 == best_in) A->child1 = best_out; else A->child2 = best_out;
+    if (C->child1 == best_out) C->child1 = best_in; else C->child2 = best_in;
+    t->nodes[best_out].parent = ia;
+    t->nodes[best_in].parent = best_inner;
+    tree_refit(t, best_inner);
+    tree_refit(t, ia);
+}
+
 static void tree_fix_upwards(phys_tree *t, int32_t i)
 {
     while (i != PHYS_TREE_NULL) {
         tree_refit(t, i);
         i = tree_balance(t, i);
+        tree_sah_rotate(t, i);
         i = t->nodes[i].parent;
     }
 }
