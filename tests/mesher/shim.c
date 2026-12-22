@@ -65,6 +65,7 @@ void sc_assert_fail(const char *expr, const char *file, int line, const char *ms
 
 uint32_t sc_prof_register(const char *name) { (void)name; return 1; }
 sc_prof_scope sc_prof_begin(uint32_t id) { sc_prof_scope s = { id, 0 }; return s; }
+sc_prof_scope sc_prof_begin_site(sc_prof_site *site) { (void)site; return sc_prof_begin(1); }
 void sc_prof_end(sc_prof_scope s) { (void)s; }
 
 static void def(sc_block_id id, const char *name, sc_render_layer layer, uint32_t flags,

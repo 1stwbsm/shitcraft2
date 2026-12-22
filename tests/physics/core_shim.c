@@ -120,6 +120,7 @@ int core_shim_log_count(void) { return g_log_count; }
 
 uint32_t sc_prof_register(const char *name) { (void)name; return 1; }
 sc_prof_scope sc_prof_begin(uint32_t id) { sc_prof_scope s = { id, 0 }; return s; }
+sc_prof_scope sc_prof_begin_site(sc_prof_site *site) { (void)site; return sc_prof_begin(1); }
 void sc_prof_end(sc_prof_scope s) { (void)s; }
 
 void sc_rng_seed(sc_rng *r, uint64_t seed, uint64_t stream)
