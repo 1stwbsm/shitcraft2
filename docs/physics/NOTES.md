@@ -76,6 +76,21 @@ with a snapshot from jobs) plus `sc_block_get` for `SC_BF_SOLID`, cached in a 64
   shape reaches it no later. Closest-point normals are classified exactly (a component is exactly 0
   inside a slab). SAT normals use a 1e-3 tolerance, and if their feature is inactive the box-box
   test falls back to the best allowed A-face axis.
+- Edge/corner grazes (review M5a): a moving axis whose separation at the entry time is within
+  the touch tolerance counts as tied with the entry axis. Without this, a cell grazed by
+  < 0.1 mm on one axis was rejected as "touching" for the whole sweep and the box tunnelled
+  into it (repro: 0.5 m box with 5e-5 m x-overlap moving (+1,-1,0) ended 0.5 m inside).
+  `test_graze_fuzz` (385k AABB + sphere sweeps biased to block boundaries) gives 9 tunnels with
+  the old rule and 0 with the new one. `test_capsule_graze_fuzz` (142k sweeps) gives 0 inside
+  and 0 early stops.
+- Input validation: sweeps/collide reject non-finite input, |coord| > 2^30, extents > 4096 m and
+  displacements > 1e5 m (`invalid` flag / 0 contacts, warning logged once per site). `ifloor`
+  also clamps NaN-safely to +-2^30, so float->int conversion is always defined (Debug builds use
+  `-fsanitize=float-cast-overflow`). The tree rejects such boxes the same way (SC_ASSERT in
+  SC_DEBUG builds), because one NaN fat box poisons every ancestor and hides all leaves from
+  queries.
+- `phys_voxel_collide` reports `*truncated` (and logs once) when more manifolds exist than
+  `max_out`.
 - Initial overlaps deeper than 2 mm are ignored by sweeps (`start_solid` is reported) so a stuck
   body can move out. Shallower ones block deeper motion.
 - Per-sweep occupancy bitmap (<= 8192 cells including a 1-cell border for face masks) to bound world
@@ -98,9 +113,17 @@ with a snapshot from jobs) plus `sc_block_get` for `SC_BF_SOLID`, cached in a 64
 
 ## Determinism
 - No randomness or wall-clock time in physics code. Tree pair output is sorted. Cell visits use a
-  fixed z-y-x order, and ties keep the first visit. The library builds with `-ffp-contract=off`.
-- Scenario hash `b02e9b2931ff9a78` (`test_phys_determinism`) is identical for Release/SSE,
-  Release/`PHYS_NO_SIMD`, Debug -O0 and Debug+ASan/UBSan, and across separate runs.
+  fixed z-y-x order, and ties keep the first visit. `-ffp-contract=off` is a PUBLIC option of
+  `sc_physics`, because `phys_math_internal.h` inlines physics math into every includer.
+- Golden scenario hash `b02e9b2931ff9a78` is checked in (`test_phys_determinism`). It is identical
+  for Debug+ASan/UBSan(+float-cast-overflow), Debug+SC_DEBUG, Release -O3, Release
+  `-march=native` and Release `PHYS_NO_SIMD` (x86-64, gcc 14, glibc). The scenario uses libm
+  `cosf`/`sinf`, so re-baseline per platform, never per build flag.
+- Found while checking in the golden hash: with `-march=native`, the test's `sc_rng_range`
+  (`lo + (hi-lo)*u`) was fused into an FMA in a target without `-ffp-contract=off`, which changed
+  the hash to `285643d1cfc17e20`. Physics was unaffected; its inputs differed. Anything that
+  feeds the simulation (core RNG, gameplay, ragdoll, nuke) must also be built without
+  contraction. That needs to be a project-wide flag (Lead/build).
 
 ## Measured (Ryzen 7 7445HS, gcc 14 -O2, single thread; machine shared with other agents' builds at load 3-7, so pessimistic)
 
@@ -114,6 +137,12 @@ with a snapshot from jobs) plus `sc_block_get` for `SC_BF_SOLID`, cached in a 64
 | KCC step (32 characters) | 1.7-1.8 us/step, 0.055 ms/tick for 32 | Main physics line is 0.6 ms. 32 characters use 9%. |
 | Box-vs-voxel contacts, 2000 awake debris boxes | 3.7-4.5 ms/frame (1.95 manifolds/box, 68 block reads/box) | Too high if all debris were awake. Needs the M5b measures below. |
 
+After the review fixes, the machine was at load 21-33 on 12 cores, so I ran an interleaved A/B
+against the pre-review commit (4 rounds each, -O3, medians; old vs new): AABB sweeps 1515 vs
+1504/ms, capsule sweeps 1271 vs 1289/ms, debris contacts 5.85 vs 5.19 ms, KCC 3.5 vs 3.2 us,
+tree (2000 bodies) 1.05 vs 0.75 ms. The validation adds no measurable cost (all within noise).
+Absolute numbers in that run are about 1.6x slower than the table above, because of load.
+
 ## Known limitations
 - Tree quality slowly degrades under heavy incremental churn at 10k (area ratio 74 -> 139 over 300
   frames; stable at 2000: 57 -> 60). Follow-up: an occasional bottom-up rebuild when the ratio
@@ -121,7 +150,10 @@ with a snapshot from jobs) plus `sc_block_get` for `SC_BF_SOLID`, cached in a 64
 - Box-vs-voxel contact generation is about 2 us per awake box (box-box SAT per touching cell, and
   per-cell manifolds that are not merged). Planned: sleeping, manifold reuse while relative motion
   stays under a threshold, coplanar manifold merging (a box on 4 cells gives 4 manifolds today), a
-  specialised identity-rotation box-vs-cell SAT, and an island-wide occupancy bitmap (proposal 0001).
+  specialised identity-rotation box-vs-cell SAT, and an island-wide occupancy bitmap (via
+  `sc_world_snapshot_copy_box` / `mask_bits`, sc_world v5; proposal 0001 is superseded by 0006).
+- Deferred from the review to M5b: snapshot coverage via `mask_bits`; unloaded cells currently
+  read as air (they should be solid); the debris contact budget.
 - Positions are world-space floats (per-cell sweep math is cell-local). Far from the origin, precision
   is limited by the input floats.
 - KCC prototype: instant acceleration (no friction or air control yet). Crouch, sprint, swim, fly,
