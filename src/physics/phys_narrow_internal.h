@@ -91,7 +91,8 @@ sc_vec3 phys_closest_on_seg(sc_vec3 a, sc_vec3 b, sc_vec3 p, float *t);
  * Returns squared distance; *t is the segment parameter, *on_seg / *on_box the points. */
 float   phys_seg_aabb_closest(sc_vec3 a, sc_vec3 b, sc_vec3 h, float *t, sc_vec3 *on_seg, sc_vec3 *on_box);
 /* Is the A-local outward normal n allowed by the active-face mask (see header comment)? */
-bool    phys_feature_allowed(sc_vec3 n_local, uint8_t faces);
+bool    phys_feature_allowed(sc_vec3 n_local, uint8_t faces);        /* 1e-3 tolerance (SAT) */
+bool    phys_feature_allowed_exact(sc_vec3 n_local, uint8_t faces);  /* closest-point normals */
 /* Reduce up to 16 contacts to <= 4 maximising area (normal used for orientation). */
 int32_t phys_reduce_contacts(phys_contact *pts, int32_t n, sc_vec3 normal);
 

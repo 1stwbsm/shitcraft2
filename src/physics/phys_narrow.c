@@ -64,10 +64,9 @@ sc_aabb phys_geom_aabb(const phys_geom *g)
     }
 }
 
-bool phys_feature_allowed(sc_vec3 n, uint8_t faces)
+static bool feature_allowed_eps(sc_vec3 n, uint8_t faces, float eps)
 {
     if (faces == PHYS_FACES_ALL) return true;
-    const float eps = 1e-3f;
     float c[3] = { n.x, n.y, n.z };
     for (int k = 0; k < 3; ++k) {
         if (c[k] > eps) { if (!(faces & (1u << (2 * k + 1)))) return false; }
@@ -75,6 +74,11 @@ bool phys_feature_allowed(sc_vec3 n, uint8_t faces)
     }
     return true;
 }
+
+/* SAT normals come out of rotations and carry rounding noise: tolerate 1e-3. */
+bool phys_feature_allowed(sc_vec3 n, uint8_t faces) { return feature_allowed_eps(n, faces, 1e-3f); }
+/* Closest-point normals (p - clamp(p)) have exactly-zero components inside a slab. */
+bool phys_feature_allowed_exact(sc_vec3 n, uint8_t faces) { return feature_allowed_eps(n, faces, 0.0f); }
 
 sc_vec3 phys_closest_on_seg(sc_vec3 a, sc_vec3 b, sc_vec3 p, float *t)
 {
@@ -359,7 +363,7 @@ int32_t phys_collide_box_sphere(const phys_box *a, uint8_t faces, const phys_sph
     if (d2 > 1e-12f) {
         float dist = sqrtf(d2);
         nl = v3_scale(v3_sub(p, q), 1.0f / dist);
-        if (!phys_feature_allowed(nl, faces)) return 0;
+        if (!phys_feature_allowed_exact(nl, faces)) return 0;
         depth = b->r - dist;
     } else {
         /* centre inside: push out through the nearest allowed face */
@@ -406,7 +410,7 @@ int32_t phys_collide_box_capsule(const phys_box *a, uint8_t faces, const phys_ca
         /* ---- shallow: segment outside the box ---- */
         float dist = sqrtf(d2);
         nl = v3_scale(v3_sub(ps, pb), 1.0f / dist);
-        if (!phys_feature_allowed(nl, faces)) return 0;
+        if (!phys_feature_allowed_exact(nl, faces)) return 0;
         /* face region (exactly one non-zero component): try two points by face clipping */
         int axis = -1, nz = 0;
         for (int k = 0; k < 3; ++k) if (v3_comp(nl, k) != 0.0f) { axis = k; ++nz; }
@@ -483,8 +487,19 @@ int32_t phys_collide_box_capsule(const phys_box *a, uint8_t faces, const phys_ca
             sc_vec3 mid = v3_scale(v3_add(qb, qc), 0.5f);
             add_contact(m, v3_add(a->c, m3_mul_v(&a->R, mid)), depth, (uint32_t)(0x20 + k));
         }
-        if (m->count == 0) {
-            add_contact(m, v3_add(a->c, m3_mul_v(&a->R, ps)), best_pen, 0x20);
+        /* The deepest segment point may lie outside the face rectangle (clipped away); the
+         * manifold must still carry the full SAT penetration or the solver under-corrects. */
+        float maxd = -FLT_MAX;
+        for (int k = 0; k < m->count; ++k) maxd = phys_maxf(maxd, m->pts[k].depth);
+        if (m->count == 0 || maxd < best_pen - 1e-5f) {
+            float pa = s * v3_comp(la, axis), pbv = s * v3_comp(lb, axis);
+            sc_vec3 deep = pa < pbv ? la : lb;
+            sc_vec3 qc = v3_madd(deep, nl, -r);
+            sc_vec3 qb = deep;
+            v3_set_comp(&qb, axis, s * v3_comp(h, axis));
+            sc_vec3 mid = v3_scale(v3_add(qb, qc), 0.5f);
+            if (m->count == PHYS_MAX_CONTACTS) m->count--;
+            add_contact(m, v3_add(a->c, m3_mul_v(&a->R, mid)), best_pen, 0x22);
         }
     } else {
         /* box edge parallel to axis best_axis, on the side of nl */

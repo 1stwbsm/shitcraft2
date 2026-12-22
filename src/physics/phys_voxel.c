@@ -284,7 +284,7 @@ static bool capsule_cell_toi(sc_vec3 la, sc_vec3 lb, float r, sc_vec3 d, uint8_t
         if (dist < r - PHYS_VOXEL_PEN_TOL || dist < 1e-6f) { *start_solid = true; return false; }
         sc_vec3 n = v3_scale(v3_sub(ps, pb), 1.0f / dist);
         if (v3_dot(d, n) >= 0.0f) return false;           /* separating */
-        if (!phys_feature_allowed(n, mask)) return false;
+        if (!phys_feature_allowed_exact(n, mask)) return false;
         *t_io = 0.0f;
         *n_out = n;
         *p_out = pb;
@@ -294,15 +294,16 @@ static bool capsule_cell_toi(sc_vec3 la, sc_vec3 lb, float r, sc_vec3 d, uint8_t
         t_stats.ca_iterations++;
         float gap = dist - r;
         sc_vec3 n = v3_scale(v3_sub(ps, pb), 1.0f / dist);
+        float approach = -v3_dot(d, n);
         if (gap <= CA_GAP_TOL) {
-            if (!phys_feature_allowed(n, mask)) return false;   /* covered by a neighbour */
+            if (approach <= 0.0f) return false;                 /* touching, moving parallel/away */
+            if (!phys_feature_allowed_exact(n, mask)) return false;   /* covered by a neighbour */
             *t_io = t;
             *n_out = n;
             *p_out = pb;
             return true;
         }
-        float approach = -v3_dot(d, n);
-        if (approach <= 1e-9f) return false;                  /* distance is non-decreasing */
+        if (approach <= 1e-9f) return false;                 /* distance is non-decreasing */
         t += gap / approach;
         if (t > 1.0f || t >= *t_io) return false;
         sc_vec3 off = v3_scale(d, t);
