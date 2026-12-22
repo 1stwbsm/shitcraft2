@@ -31,6 +31,40 @@
 
 #define PHYS_PI 3.14159265358979323846f
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#  define PHYS_THREAD_LOCAL __declspec(thread)
+#else
+#  define PHYS_THREAD_LOCAL _Thread_local
+#endif
+
+/* ================================ input validation =================================== */
+/* World coordinates are limited to +-2^30 blocks (ARCHITECTURE §2); shape extents and
+ * per-query displacements are bounded so cell loops and int conversions stay well-defined.
+ * All checks are written so NaN fails them (comparisons with NaN are false). */
+#define PHYS_COORD_LIMIT  1073741824.0f   /* 2^30 */
+#define PHYS_MAX_EXTENT   4096.0f         /* largest shape size accepted by queries, m */
+#define PHYS_MAX_DISP     100000.0f       /* largest sweep displacement, m */
+
+enum {
+    PHYS_WARN_TREE_INSERT = 1u << 0, PHYS_WARN_TREE_MOVE = 1u << 1, PHYS_WARN_SWEEP_AABB = 1u << 2,
+    PHYS_WARN_SWEEP_CAPSULE = 1u << 3, PHYS_WARN_VOXEL_COLLIDE = 1u << 4, PHYS_WARN_COLLIDE_TRUNC = 1u << 5,
+    PHYS_WARN_NARROW = 1u << 6
+};
+/* Logs a warning the first time each site bit is reported (any thread). phys_common.c */
+void phys_warn_invalid(uint32_t site_bit, const char *what);
+
+SC_INLINE bool phys_v3_within(sc_vec3 v, float lim)
+{
+    return v.x >= -lim && v.x <= lim && v.y >= -lim && v.y <= lim && v.z >= -lim && v.z <= lim;
+}
+SC_INLINE bool phys_aabb_valid(const sc_aabb *b, float max_extent)
+{
+    return phys_v3_within(b->min, PHYS_COORD_LIMIT) && phys_v3_within(b->max, PHYS_COORD_LIMIT) &&
+           b->max.x - b->min.x >= 0.0f && b->max.y - b->min.y >= 0.0f && b->max.z - b->min.z >= 0.0f &&
+           b->max.x - b->min.x <= max_extent && b->max.y - b->min.y <= max_extent &&
+           b->max.z - b->min.z <= max_extent;
+}
+
 /* ================================ scalar helpers ===================================== */
 SC_INLINE float phys_minf(float a, float b) { return a < b ? a : b; }
 SC_INLINE float phys_maxf(float a, float b) { return a > b ? a : b; }

@@ -66,7 +66,9 @@ typedef struct phys_tree {
 bool    phys_tree_init(phys_tree *t, int32_t initial_capacity, float margin);
 void    phys_tree_destroy(phys_tree *t);
 
-/* Insert a proxy with its tight AABB; returns proxy id (stable until removed). */
+/* Insert a proxy with its tight AABB; returns proxy id (stable until removed).
+ * Non-finite / out-of-range boxes: SC_ASSERT in debug; in release PHYS_TREE_NULL is returned
+ * and a warning logged once. move() likewise rejects bad input and keeps the old fat box. */
 int32_t phys_tree_insert(phys_tree *t, const sc_aabb *tight, uint32_t user);
 void    phys_tree_remove(phys_tree *t, int32_t proxy);
 /* Update a proxy. Returns true if the leaf was re-inserted (fat box changed) — then it is

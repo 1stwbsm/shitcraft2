@@ -335,8 +335,20 @@ static phys_aabb4 tree_fatten(const phys_tree *t, const sc_aabb *tight, sc_vec3 
     return aabb4_from(&b);
 }
 
+/* A single NaN box poisons every ancestor's union (NaN compares false) and silently hides all
+ * leaves from queries, so non-finite or out-of-range boxes are refused at the door. */
+static bool tree_input_ok(const sc_aabb *tight, sc_vec3 disp)
+{
+    return phys_aabb_valid(tight, 2.0f * PHYS_COORD_LIMIT) && phys_v3_within(disp, PHYS_MAX_DISP);
+}
+
 int32_t phys_tree_insert(phys_tree *t, const sc_aabb *tight, uint32_t user)
 {
+    if (!tree_input_ok(tight, v3_zero())) {
+        SC_ASSERT(!"phys_tree_insert: non-finite or out-of-range AABB");
+        phys_warn_invalid(PHYS_WARN_TREE_INSERT, "phys_tree_insert");
+        return PHYS_TREE_NULL;
+    }
     int32_t id = tree_alloc_node(t);
     t->nodes[id].box = tree_fatten(t, tight, v3_zero());
     t->nodes[id].user = user;
@@ -349,7 +361,9 @@ int32_t phys_tree_insert(phys_tree *t, const sc_aabb *tight, uint32_t user)
 
 void phys_tree_remove(phys_tree *t, int32_t proxy)
 {
+    if (proxy == PHYS_TREE_NULL) return;             /* e.g. a rejected insert */
     SC_ASSERT(proxy >= 0 && proxy < t->node_capacity && node_is_leaf(&t->nodes[proxy]));
+    SC_ASSERT(t->nodes[proxy].height == 0);          /* not already freed (height -1) */
     if (t->nodes[proxy].moved) {
         for (int32_t i = 0; i < t->move_count; ++i)
             if (t->move_buf[i] == proxy) { t->move_buf[i] = PHYS_TREE_NULL; break; }
@@ -361,6 +375,11 @@ void phys_tree_remove(phys_tree *t, int32_t proxy)
 
 bool phys_tree_move(phys_tree *t, int32_t proxy, const sc_aabb *tight, sc_vec3 displacement)
 {
+    if (!tree_input_ok(tight, displacement)) {
+        SC_ASSERT(!"phys_tree_move: non-finite or out-of-range AABB/displacement");
+        phys_warn_invalid(PHYS_WARN_TREE_MOVE, "phys_tree_move");
+        return false;                                /* keep the old (valid) fat box */
+    }
     phys_tree_node *n = &t->nodes[proxy];
     phys_aabb4 tight4 = aabb4_from(tight);
     phys_aabb4 fat = tree_fatten(t, tight, displacement);

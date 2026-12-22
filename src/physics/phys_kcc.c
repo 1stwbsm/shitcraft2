@@ -9,6 +9,7 @@
 #include "sc/sc_physics.h"
 
 #define KCC_MAX_SLIDES 4
+SC_STATIC_ASSERT(KCC_MAX_SLIDES <= 4, "phys_kcc.hit_normals holds 4 planes");
 #define KCC_MAX_DEPEN_ITERS 4
 
 void phys_kcc_default_config(phys_kcc_config *cfg)
@@ -24,10 +25,17 @@ void phys_kcc_default_config(phys_kcc_config *cfg)
     cfg->terminal_speed = 60.0f;
 }
 
-void phys_kcc_init(phys_kcc *k, const phys_kcc_config *cfg, sc_vec3 feet)
+void phys_kcc_set_config(phys_kcc *k, const phys_kcc_config *cfg)
 {
     k->cfg = *cfg;
     if (k->cfg.height < 2.0f * k->cfg.radius) k->cfg.height = 2.0f * k->cfg.radius;
+    k->cos_max_slope = cosf(k->cfg.max_slope_rad);     /* precomputed once, not per sweep */
+}
+
+void phys_kcc_init(phys_kcc *k, const phys_kcc_config *cfg, sc_vec3 feet)
+{
+    phys_kcc_set_config(k, cfg);
+    k->hit_count = 0;
     k->pos = feet;
     k->vel = v3_zero();
     k->ground_normal = v3(0.0f, 1.0f, 0.0f);
@@ -67,12 +75,15 @@ SC_INLINE sc_vec3 clip_against(sc_vec3 v, sc_vec3 n)
 }
 
 /* Move-and-slide. Returns the end position; clips *vel against the hit planes. */
+typedef struct kcc_planes { sc_vec3 n[KCC_MAX_SLIDES]; int32_t count; } kcc_planes;
+
 static sc_vec3 kcc_slide(const phys_kcc *k, const phys_voxel_src *src, sc_vec3 pos, sc_vec3 disp,
-                         sc_vec3 *vel, bool grounded)
+                         sc_vec3 *vel, bool grounded, kcc_planes *hit)
 {
-    const float cos_slope = cosf(k->cfg.max_slope_rad);
-    sc_vec3 planes[KCC_MAX_SLIDES];
+    const float cos_slope = k->cos_max_slope;
+    sc_vec3 *planes = hit->n;
     int np = 0;
+    hit->count = 0;
     sc_vec3 rem = disp;
     const sc_vec3 orig = disp;
     for (int it = 0; it < KCC_MAX_SLIDES; ++it) {
@@ -92,6 +103,7 @@ static sc_vec3 kcc_slide(const phys_kcc *k, const phys_voxel_src *src, sc_vec3 p
             if (v3_len2(w) > 1e-8f) n = v3_norm(w);
         }
         planes[np++] = n;
+        hit->count = np;
         rem = clip_against(rem, n);
         *vel = clip_against(*vel, n);
         for (int j = 0; j < np - 1; ++j) {
@@ -124,7 +136,7 @@ static void kcc_depenetrate(phys_kcc *k, const phys_voxel_src *src)
         g.u.capsule.a = a;
         g.u.capsule.b = b;
         g.u.capsule.r = k->cfg.radius;
-        int32_t n = phys_voxel_collide(src, &g, 0.0f, contacts, 32);
+        int32_t n = phys_voxel_collide(src, &g, 0.0f, contacts, 32, NULL);
         float best = 1e-5f;
         sc_vec3 push = v3_zero();
         for (int32_t i = 0; i < n; ++i) {
@@ -145,7 +157,7 @@ static void kcc_depenetrate(phys_kcc *k, const phys_voxel_src *src)
  * vertically, so a tilted rim contact does not push the capsule sideways every tick). */
 static void kcc_probe_ground(phys_kcc *k, const phys_voxel_src *src, float probe)
 {
-    const float cos_slope = cosf(k->cfg.max_slope_rad);
+    const float cos_slope = k->cos_max_slope;
     k->grounded = false;
     sc_vec3 a, b;
     phys_kcc_segment(&k->cfg, k->pos, &a, &b);
@@ -176,7 +188,7 @@ void phys_kcc_probe_ground(phys_kcc *k, const phys_voxel_src *src)
 void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, bool jump, float dt)
 {
     SC_PROFILE_BEGIN("phys_kcc_step");
-    const float cos_slope = cosf(k->cfg.max_slope_rad);
+    const float cos_slope = k->cos_max_slope;
     bool jumped = false;
 
     /* 0. resolve blocks placed into us; detect ground before moving when airborne (spawn,
@@ -200,7 +212,9 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
     const sc_vec3 start = k->pos;
     const sc_vec3 disp = v3_scale(k->vel, dt);
     sc_vec3 vel_plain = k->vel;
-    sc_vec3 pos_plain = kcc_slide(k, src, start, disp, &vel_plain, was_grounded && !jumped);
+    kcc_planes planes_plain, planes_step;
+    sc_vec3 pos_plain = kcc_slide(k, src, start, disp, &vel_plain, was_grounded && !jumped, &planes_plain);
+    const kcc_planes *planes_use = &planes_plain;
     sc_vec3 pos_use = pos_plain, vel_use = vel_plain;
     k->stepped = false;
 
@@ -220,13 +234,14 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
                 vel_s.y = 0.0f;
                 float fwd = phys_maxf(desired, k->cfg.radius + 2.0f * k->cfg.skin);
                 sc_vec3 dir = v3_scale(v3(disp.x, 0.0f, disp.z), 1.0f / desired);
-                sc_vec3 pos_s = kcc_slide(k, src, pos_up, v3_scale(dir, fwd), &vel_s, true);
+                sc_vec3 pos_s = kcc_slide(k, src, pos_up, v3_scale(dir, fwd), &vel_s, true, &planes_step);
                 sc_vec3 pos_d = kcc_sweep(k, src, pos_s, v3(0.0f, -(raised + k->cfg.skin), 0.0f), &hd);
                 bool land_ok = hd.hit && hd.normal.y >= cos_slope && pos_d.y > start.y + k->cfg.skin;
                 float prog_s = horiz_len(v3_sub(pos_d, start));
                 if (land_ok && prog_s > prog_plain + 1e-4f) {
                     pos_use = pos_d;
                     vel_use = vel_s;
+                    planes_use = &planes_step;
                     k->stepped = true;
                 }
             }
@@ -234,6 +249,8 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
     }
     k->pos = pos_use;
     k->vel = vel_use;
+    k->hit_count = planes_use->count;
+    for (int32_t i = 0; i < planes_use->count; ++i) k->hit_normals[i] = planes_use->n[i];
 
     /* 4. ground probe / snap (longer probe while walking keeps us glued going down steps) */
     if (k->vel.y <= 1e-4f) {

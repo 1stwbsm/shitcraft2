@@ -22,6 +22,8 @@
  *     an inactive feature are dropped. This is lossless — the swept shape always reaches the
  *     neighbour's active features no later — and it removes snagging on internal edges between
  *     coplanar blocks (no "ghost" normals).
+ *   - Inputs are validated (finite, |coord| <= 2^30, extents <= PHYS_MAX_EXTENT); rejected
+ *     queries report `invalid` / return 0 and log once, so NaNs never reach float->int casts.
  *   - Initial overlaps deeper than PHYS_VOXEL_PEN_TOL are ignored by sweeps (so a stuck body can
  *     move out) and reported via start_solid; shallow ones block motion that goes deeper.
  */
@@ -41,6 +43,7 @@ typedef struct phys_voxel_src {
 typedef struct phys_sweep_hit {
     bool     hit;
     bool     start_solid;   /* started overlapping a solid cell (ignored by the sweep) */
+    bool     invalid;       /* input rejected (non-finite, beyond +-2^30, or oversized) */
     float    t;             /* fraction of the displacement at first contact, [0,1] */
     sc_vec3  normal;        /* unit, pointing out of the voxel surface toward the mover */
     sc_vec3  point;         /* approximate contact point on the voxel surface */
@@ -71,11 +74,13 @@ SC_INLINE phys_sweep_hit phys_voxel_sweep_sphere(const phys_voxel_src *src, sc_v
 }
 
 /* Contacts between a shape and every nearby solid cell (active features only). Returns the
- * number of manifolds written (<= max_out). margin > 0 adds speculative contacts. */
+ * number of manifolds written (<= max_out). margin > 0 adds speculative contacts.
+ * *truncated (optional) is set when more manifolds existed than max_out (a warning is logged
+ * once). Invalid input (non-finite, beyond +-2^30, oversized) returns 0. */
 int32_t phys_voxel_collide(const phys_voxel_src *src, const phys_geom *g, float margin,
-                           phys_voxel_contact *out, int32_t max_out);
+                           phys_voxel_contact *out, int32_t max_out, bool *truncated);
 
-/* Debug/bench counters (per thread would be nicer; these are approximate under threads). */
+/* Debug/bench counters of the calling thread (thread-local, exact). */
 phys_voxel_stats phys_voxel_get_stats(void);
 void             phys_voxel_reset_stats(void);
 

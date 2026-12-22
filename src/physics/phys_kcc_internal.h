@@ -50,10 +50,16 @@ typedef struct phys_kcc {
     bool    stepped;       /* last step used the step-up path (debug/tests) */
     uint8_t pad;
     int32_t ground_cell[3];
+    float   cos_max_slope;  /* cached cosf(cfg.max_slope_rad); set via phys_kcc_set_config */
+    int32_t hit_count;      /* surfaces hit by the last move (walls, floors, ceilings) */
+    sc_vec3 hit_normals[4];
 } phys_kcc;
 
 void phys_kcc_default_config(phys_kcc_config *cfg);
 void phys_kcc_init(phys_kcc *k, const phys_kcc_config *cfg, sc_vec3 feet);
+/* Change the configuration (keeps position/velocity). Always use this rather than writing
+ * k->cfg directly so derived values (cos of the slope limit) stay in sync. */
+void phys_kcc_set_config(phys_kcc *k, const phys_kcc_config *cfg);
 /* wish_vel: desired horizontal velocity (m/s, y ignored). */
 void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, bool jump, float dt);
 

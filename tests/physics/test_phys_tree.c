@@ -276,7 +276,7 @@ static void test_steady_state_no_alloc(void)
         }
         phys_tree_update_pairs(&t);
     }
-    size_t allocs = shim_live_allocs();
+    size_t allocs = sc_mem_tag_bytes(SC_MEM_PHYSICS);
     uint32_t grows = t.grow_events;
     int32_t move_cap = t.move_capacity, pair_cap = t.pair_capacity;
     for (int f = 0; f < 60; ++f) {
@@ -287,18 +287,55 @@ static void test_steady_state_no_alloc(void)
         }
         phys_tree_update_pairs(&t);
     }
-    CHECK(shim_live_allocs() == allocs);
+    CHECK(sc_mem_tag_bytes(SC_MEM_PHYSICS) == allocs);
     CHECK(t.grow_events == grows);
     CHECKF(t.move_capacity == move_cap && t.pair_capacity <= pair_cap * 2,
            "buffers grew in steady state: move %d->%d pair %d->%d", move_cap, t.move_capacity, pair_cap, t.pair_capacity);
     phys_tree_destroy(&t);
 }
 
+/* Review M5a: one NaN box used to poison every ancestor and hide all leaves from queries.
+ * Debug (SC_DEBUG) asserts on such input, so the rejection path is tested in release only. */
+static void test_rejects_non_finite(void)
+{
+#if defined(SC_DEBUG)
+    printf("  (SC_DEBUG: non-finite input asserts; release rejection path not exercised)\n");
+#else
+    phys_tree t;
+    phys_tree_init(&t, 64, PHYS_TREE_MARGIN);
+    int32_t ids[32];
+    for (int i = 0; i < 32; ++i) {
+        sc_aabb b = aabb_make(v3((float)i, 0, 0), v3((float)i + 0.5f, 0.5f, 0.5f));
+        ids[i] = phys_tree_insert(&t, &b, (uint32_t)i);
+    }
+    sc_aabb q = aabb_make(v3(-100, -100, -100), v3(100, 100, 100));
+    int32_t buf[64];
+    qctx c = { buf, 0, 64 };
+    const float nan = NAN;
+    sc_aabb bad[4] = { aabb_make(v3(nan, 0, 0), v3(nan, 0.5f, 0.5f)), aabb_make(v3(0, 0, 0), v3(INFINITY, 1, 1)),
+                       aabb_make(v3(-3e9f, 0, 0), v3(-3e9f + 1.0f, 1, 1)), aabb_make(v3(2, 0, 0), v3(1, 1, 1)) };
+    for (int i = 0; i < 4; ++i) CHECK(phys_tree_insert(&t, &bad[i], 99) == PHYS_TREE_NULL);
+    CHECK(!phys_tree_move(&t, ids[3], &bad[0], v3_zero()));
+    sc_aabb okb = aabb_make(v3(3, 0, 0), v3(3.5f, 0.5f, 0.5f));
+    CHECK(!phys_tree_move(&t, ids[3], &okb, v3(0, nan, 0)));
+    phys_tree_remove(&t, PHYS_TREE_NULL);                 /* removing a rejected insert is a no-op */
+    phys_tree_query_aabb(&t, &q, collect_cb, &c);
+    CHECKF(c.n == 32, "query sees %d of 32 leaves after bad inputs", c.n);
+    const char *why = "";
+    CHECKF(phys_tree_validate(&t, &why) == 0, "%s", why);
+    phys_tree_destroy(&t);
+#endif
+}
+
 int main(void)
 {
+    test_core_init();
+    RUN(test_rejects_non_finite);
     RUN(test_random_ops_100k);
     RUN(test_determinism);
     RUN(test_steady_state_no_alloc);
-    CHECK(shim_live_allocs() == 0);
+    CHECKF(sc_mem_tag_bytes(SC_MEM_PHYSICS) == 0, "%zu physics bytes live", sc_mem_tag_bytes(SC_MEM_PHYSICS));
+    size_t leaked = test_core_shutdown();
+    CHECKF(leaked == 0, "%zu bytes leaked", leaked);
     return test_summary("test_phys_tree");
 }

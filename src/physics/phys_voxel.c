@@ -20,7 +20,7 @@
 
 static uint8_t  g_solid_bits[65536 / 8];
 static bool     g_solid_built = false;
-static _Thread_local phys_voxel_stats t_stats;
+static PHYS_THREAD_LOCAL phys_voxel_stats t_stats;   /* per thread: no races */
 
 void phys_voxel_refresh_registry(void)
 {
@@ -83,12 +83,14 @@ static void cache_fill(vox_cache *c, const phys_voxel_src *src, sc_ivec3 lo, sc_
 {
     c->src = src;
     c->o = lo;
-    c->nx = hi.x - lo.x + 1;
-    c->ny = hi.y - lo.y + 1;
-    c->nz = hi.z - lo.z + 1;
-    int64_t vol = (int64_t)c->nx * c->ny * c->nz;
-    c->direct = vol > VOX_CACHE_BITS || vol <= 0;
+    int64_t nx = (int64_t)hi.x - lo.x + 1, ny = (int64_t)hi.y - lo.y + 1, nz = (int64_t)hi.z - lo.z + 1;
+    c->direct = nx <= 0 || ny <= 0 || nz <= 0 || nx * ny * nz > VOX_CACHE_BITS;
+    c->nx = c->ny = c->nz = 0;
     if (c->direct) return;
+    c->nx = (int32_t)nx;
+    c->ny = (int32_t)ny;
+    c->nz = (int32_t)nz;
+    int64_t vol = nx * ny * nz;
     memset(c->bits, 0, (size_t)((vol + 63) / 64) * sizeof(uint64_t));
     int32_t i = 0;
     for (int32_t z = lo.z; z <= hi.z; ++z)
@@ -119,7 +121,14 @@ static uint8_t cache_mask(const vox_cache *c, int32_t x, int32_t y, int32_t z)
     return m;
 }
 
-SC_INLINE int32_t ifloor(float v) { return (int32_t)floorf(v); }
+/* NaN-safe, range-clamped floor: callers validate inputs, this is the last line of defence
+ * against float->int UB (|v| <= 2^30 always fits int32). */
+SC_INLINE int32_t ifloor(float v)
+{
+    if (!(v >= -PHYS_COORD_LIMIT)) v = -PHYS_COORD_LIMIT;
+    if (v > PHYS_COORD_LIMIT) v = PHYS_COORD_LIMIT;
+    return (int32_t)floorf(v);
+}
 
 static void region_cells(const sc_aabb *r, float pad, sc_ivec3 *lo, sc_ivec3 *hi)
 {
@@ -182,7 +191,12 @@ static bool aabb_cell_toi(sc_vec3 mn, sc_vec3 mx, sc_vec3 d, uint8_t mask, float
     /* tied entering axes (edge/corner hits) */
     float tie = 1e-6f * (1.0f + phys_absf(t_enter));
     bool tied[3];
-    for (int i = 0; i < 3; ++i) tied[i] = moving[i] && tent[i] >= t_enter - tie;
+    /* An axis also counts as tied when it entered only a touch-tolerance distance earlier:
+     * otherwise a graze (overlap < tol on that axis at the TOI) would reject the cell for the
+     * whole sweep although the box keeps moving into it (review M5a: 0.5 m tunnel). */
+    for (int i = 0; i < 3; ++i)
+        tied[i] = moving[i] && (tent[i] >= t_enter - tie ||
+                                (t_enter - tent[i]) * phys_absf(dv[i]) <= PHYS_VOXEL_TOUCH_TOL);
     /* the other axes must overlap by more than the touch tolerance at the TOI */
     for (int i = 0; i < 3; ++i) {
         if (tied[i] || !moving[i]) continue;
@@ -209,6 +223,11 @@ phys_sweep_hit phys_voxel_sweep_aabb(const phys_voxel_src *src, const sc_aabb *b
     memset(&h, 0, sizeof(h));
     h.t = 1.0f;
     h.normal = v3(0.0f, 1.0f, 0.0f);
+    if (!phys_aabb_valid(box, PHYS_MAX_EXTENT) || !phys_v3_within(disp, PHYS_MAX_DISP)) {
+        phys_warn_invalid(PHYS_WARN_SWEEP_AABB, "phys_voxel_sweep_aabb");
+        h.invalid = true;
+        return h;
+    }
     float best_t = FLT_MAX;
     int32_t n = slice_count(disp);
     vox_cache cache;
@@ -320,6 +339,13 @@ phys_sweep_hit phys_voxel_sweep_capsule(const phys_voxel_src *src, sc_vec3 a, sc
     memset(&h, 0, sizeof(h));
     h.t = 1.0f;
     h.normal = v3(0.0f, 1.0f, 0.0f);
+    if (!phys_v3_within(a, PHYS_COORD_LIMIT) || !phys_v3_within(b, PHYS_COORD_LIMIT) ||
+        !(r >= 0.0f && r <= PHYS_MAX_EXTENT) || !phys_v3_within(v3_sub(b, a), PHYS_MAX_EXTENT) ||
+        !phys_v3_within(disp, PHYS_MAX_DISP)) {
+        phys_warn_invalid(PHYS_WARN_SWEEP_CAPSULE, "phys_voxel_sweep_capsule");
+        h.invalid = true;
+        return h;
+    }
     float best_t = FLT_MAX;
     sc_aabb box = aabb_make(v3_sub(v3_min(a, b), v3_splat(r)), v3_add(v3_max(a, b), v3_splat(r)));
     int32_t n = slice_count(disp);
@@ -368,9 +394,14 @@ phys_sweep_hit phys_voxel_sweep_capsule(const phys_voxel_src *src, sc_vec3 a, sc
 /* ------------------------------------------------------------------------------------ */
 
 int32_t phys_voxel_collide(const phys_voxel_src *src, const phys_geom *g, float margin,
-                           phys_voxel_contact *out, int32_t max_out)
+                           phys_voxel_contact *out, int32_t max_out, bool *truncated)
 {
+    if (truncated) *truncated = false;
     sc_aabb b = phys_geom_aabb(g);
+    if (!phys_aabb_valid(&b, PHYS_MAX_EXTENT) || !(margin >= 0.0f && margin <= 1.0f)) {
+        phys_warn_invalid(PHYS_WARN_VOXEL_COLLIDE, "phys_voxel_collide");
+        return 0;
+    }
     sc_ivec3 lo, hi;
     region_cells(&b, margin, &lo, &hi);
     vox_cache cache;
@@ -380,7 +411,6 @@ int32_t phys_voxel_collide(const phys_voxel_src *src, const phys_geom *g, float 
     for (int32_t z = lo.z; z <= hi.z; ++z) {
         for (int32_t y = lo.y; y <= hi.y; ++y) {
             for (int32_t x = lo.x; x <= hi.x; ++x) {
-                if (count >= max_out) return count;
                 if (!cache_solid(&cache, x, y, z)) continue;
                 uint8_t mask = cache_mask(&cache, x, y, z);
                 if (!mask) continue;
@@ -390,9 +420,15 @@ int32_t phys_voxel_collide(const phys_voxel_src *src, const phys_geom *g, float 
                 cell.u.box.c = v3((float)x + 0.5f, (float)y + 0.5f, (float)z + 0.5f);
                 cell.u.box.R = m3_identity();
                 cell.u.box.h = v3_splat(0.5f);
-                phys_voxel_contact *vc = &out[count];
-                if (phys_collide(&cell, g, margin, &vc->m) > 0) {
-                    vc->cell.x = x; vc->cell.y = y; vc->cell.z = z;
+                phys_manifold m;
+                if (phys_collide(&cell, g, margin, &m) > 0) {
+                    if (count >= max_out) {      /* more contacts than room: report, keep first */
+                        if (truncated) *truncated = true;
+                        phys_warn_invalid(PHYS_WARN_COLLIDE_TRUNC, "phys_voxel_collide: max_out reached (contacts dropped)");
+                        return count;
+                    }
+                    out[count].m = m;
+                    out[count].cell.x = x; out[count].cell.y = y; out[count].cell.z = z;
                     ++count;
                 }
             }

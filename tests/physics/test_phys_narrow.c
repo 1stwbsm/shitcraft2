@@ -312,6 +312,7 @@ static void test_fuzz_separation(void)
 
 int main(void)
 {
+    test_core_init();
     RUN(test_sphere_sphere);
     RUN(test_sphere_capsule);
     RUN(test_capsule_capsule);
@@ -320,5 +321,8 @@ int main(void)
     RUN(test_box_box);
     RUN(test_face_mask);
     RUN(test_fuzz_separation);
+    CHECKF(sc_mem_tag_bytes(SC_MEM_PHYSICS) == 0, "%zu physics bytes live", sc_mem_tag_bytes(SC_MEM_PHYSICS));
+    size_t leaked = test_core_shutdown();
+    CHECKF(leaked == 0, "%zu bytes leaked", leaked);
     return test_summary("test_phys_narrow");
 }

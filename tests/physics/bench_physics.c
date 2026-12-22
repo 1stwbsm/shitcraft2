@@ -103,6 +103,7 @@ static uint64_t bench_tree(int N, int frames, sc_rng *r)
 int main(int argc, char **argv)
 {
     bool quick = argc > 1 && strcmp(argv[1], "--quick") == 0;
+    test_core_init();
     phys_voxel_refresh_registry();
     sc_rng r;
     sc_rng_seed(&r, 1, 1);
@@ -155,7 +156,7 @@ int main(int argc, char **argv)
     int dframes = quick ? 5 : 60;
     a = shim_now_ms();
     for (int f = 0; f < dframes; ++f)
-        for (int i = 0; i < D; ++i) man += phys_voxel_collide(&src, &deb[i], 0.02f, vc, 64);
+        for (int i = 0; i < D; ++i) man += phys_voxel_collide(&src, &deb[i], 0.02f, vc, 64, NULL);
     double t_deb = (shim_now_ms() - a) / dframes;
     printf("debris contacts: %d boxes vs voxels %.3f ms/frame (%.2f manifolds/box)\n", D, t_deb, (double)man / ((double)dframes * D));
     SC_FREE(deb);
@@ -177,5 +178,7 @@ int main(int argc, char **argv)
     printf("kcc: %.1f us/step (%d characters x %d ticks), %d characters = %.3f ms/tick\n",
            1000.0 * t_k / (kframes * K), K, kframes, K, t_k / kframes);
     g_sink = hits + rhits + (uint64_t)man;
+    size_t leaked = test_core_shutdown();
+    if (leaked) { fprintf(stderr, "bench leaked %zu bytes\n", leaked); return 1; }
     return 0;
 }

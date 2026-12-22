@@ -149,7 +149,7 @@ static void test_slope_limit_at_ledge(void)
         float off = fr[c] * r;
         float cy = 2.0f + sqrtf((r + skin) * (r + skin) - off * off);
         phys_kcc k = make_kcc(v3(1.0f + off, cy - r, 0.5f), 1.0f);
-        k.cfg.max_slope_rad = limit[c];
+        { phys_kcc_config cc = k.cfg; cc.max_slope_rad = limit[c]; phys_kcc_set_config(&k, &cc); }
         bool saw_sliding = false, ever_grounded_high = false;
         for (int i = 0; i < 120; ++i) {
             phys_kcc_step(&k, &LIVE, v3_zero(), false, SC_TICK_DT);
@@ -232,6 +232,7 @@ static void test_character_api(void)
 
 int main(void)
 {
+    test_core_init();
     phys_voxel_refresh_registry();
     RUN(test_land_and_rest);
     RUN(test_flat_floor_no_snag);
@@ -242,5 +243,8 @@ int main(void)
     RUN(test_jump_and_ceiling);
     RUN(test_depenetration);
     RUN(test_character_api);
+    CHECKF(sc_mem_tag_bytes(SC_MEM_PHYSICS) == 0, "%zu physics bytes live", sc_mem_tag_bytes(SC_MEM_PHYSICS));
+    size_t leaked = test_core_shutdown();
+    CHECKF(leaked == 0, "%zu bytes leaked", leaked);
     return test_summary("test_phys_kcc");
 }

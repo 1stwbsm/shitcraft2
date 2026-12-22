@@ -17,6 +17,7 @@
 phys_geom phys_geom_make(uint8_t type, sc_vec3 size, sc_vec3 pos, sc_quat rot)
 {
     phys_geom g;
+    SC_ASSERT(phys_absf(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w - 1.0f) < 1e-3f);
     g.type = type;
     g.face_mask = PHYS_FACES_ALL;
     switch (type) {
@@ -273,7 +274,7 @@ static int32_t core_contact(sc_vec3 ca, float ra, sc_vec3 cb, float rb, sc_vec3 
     sc_vec3 d = v3_sub(cb, ca);
     float d2 = v3_len2(d);
     float rs = ra + rb + margin;
-    if (d2 > rs * rs) return 0;
+    if (!(d2 <= rs * rs)) return 0;   /* NaN-safe */
     float dist = sqrtf(d2);
     sc_vec3 n = dist > 1e-6f ? v3_scale(d, 1.0f / dist) : fallback_n;
     if (set_normal) m->normal = n;
@@ -310,7 +311,7 @@ int32_t phys_collide_capsule_capsule(const phys_capsule *a, const phys_capsule *
     float s, t;
     float d2 = phys_closest_seg_seg(a->a, a->b, b->a, b->b, &s, &t, &c1, &c2);
     float rs = a->r + b->r + margin;
-    if (d2 > rs * rs) return 0;
+    if (!(d2 <= rs * rs)) return 0;   /* NaN-safe */
 
     sc_vec3 da = v3_sub(a->b, a->a), db = v3_sub(b->b, b->a);
     float la2 = v3_len2(da), lb2 = v3_len2(db);
@@ -357,7 +358,7 @@ int32_t phys_collide_box_sphere(const phys_box *a, uint8_t faces, const phys_sph
     sc_vec3 q;
     float d2 = point_aabb_d2(p, a->h, &q);
     float rs = b->r + margin;
-    if (d2 > rs * rs) return 0;
+    if (!(d2 <= rs * rs)) return 0;   /* NaN-safe */
     sc_vec3 nl;
     float depth;
     if (d2 > 1e-12f) {
@@ -403,7 +404,7 @@ int32_t phys_collide_box_capsule(const phys_box *a, uint8_t faces, const phys_ca
     sc_vec3 ps, pb;
     float d2 = phys_seg_aabb_closest(la, lb, h, &t, &ps, &pb);
     float rs = r + margin;
-    if (d2 > rs * rs) return 0;
+    if (!(d2 <= rs * rs)) return 0;   /* NaN-safe */
 
     sc_vec3 nl;
     if (d2 > 1e-12f) {
@@ -631,7 +632,7 @@ int32_t phys_collide_box_box(const phys_box *A, uint8_t faces, const phys_box *B
     for (int i = 0; i < 3; ++i) {
         float rb = hb[0] * phys_absf(R[i][0]) + hb[1] * phys_absf(R[i][1]) + hb[2] * phys_absf(R[i][2]);
         float sep = phys_absf(t[i]) - ha[i] - rb;
-        if (sep > margin) return 0;
+        if (!(sep <= margin)) return 0;   /* NaN-safe */
         sc_vec3 nl = v3_axis(i, t[i] >= 0.0f ? 1.0f : -1.0f);
         if (sep > fa.sep && phys_feature_allowed(nl, faces)) { fa.sep = sep; fa.i = i; fa.nl = nl; fa.valid = true; }
     }
@@ -639,7 +640,7 @@ int32_t phys_collide_box_box(const phys_box *A, uint8_t faces, const phys_box *B
         float ra = ha[0] * phys_absf(R[0][j]) + ha[1] * phys_absf(R[1][j]) + ha[2] * phys_absf(R[2][j]);
         float tj = v3_dot(tl, bcol[j]);
         float sep = phys_absf(tj) - ra - hb[j];
-        if (sep > margin) return 0;
+        if (!(sep <= margin)) return 0;   /* NaN-safe */
         sc_vec3 nl = v3_scale(bcol[j], tj >= 0.0f ? 1.0f : -1.0f);
         if (sep > fb.sep && phys_feature_allowed(nl, faces)) { fb.sep = sep; fb.j = j; fb.nl = nl; fb.valid = true; }
     }
@@ -654,7 +655,7 @@ int32_t phys_collide_box_box(const phys_box *A, uint8_t faces, const phys_box *B
                        hb[2] * phys_absf(v3_dot(L, bcol[2]));
             float dist = v3_dot(tl, L);
             float sep = phys_absf(dist) - ra - rb;
-            if (sep > margin) return 0;
+            if (!(sep <= margin)) return 0;   /* NaN-safe */
             sc_vec3 nl = dist >= 0.0f ? L : v3_neg(L);
             if (sep > ed.sep && phys_feature_allowed(nl, faces)) { ed.sep = sep; ed.i = i; ed.j = j; ed.nl = nl; ed.valid = true; }
         }

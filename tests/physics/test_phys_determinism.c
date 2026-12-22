@@ -91,7 +91,7 @@ static uint64_t scenario(void)
         if (h1.hit) {
             phys_geom g = phys_geom_make(PHYS_SHAPE_BOX, v3_splat(0.25f), v3_add(c, v3_scale(d, h1.t)), quat_axis_angle(v3(1, 1, 0), (float)i));
             phys_voxel_contact vc[32];
-            int32_t n = phys_voxel_collide(&src, &g, 0.02f, vc, 32);
+            int32_t n = phys_voxel_collide(&src, &g, 0.02f, vc, 32, NULL);
             hi(&s, n);
             for (int32_t k = 0; k < n; ++k) { hv(&s, vc[k].m.normal); hi(&s, vc[k].m.count); hf(&s, vc[k].m.pts[0].depth); }
         }
@@ -113,10 +113,19 @@ static uint64_t scenario(void)
 
 int main(void)
 {
+    test_core_init();
     phys_voxel_refresh_registry();
     uint64_t a = scenario(), b = scenario();
     printf("determinism hash run1=%016llx run2=%016llx simd=%d\n", (unsigned long long)a, (unsigned long long)b, PHYS_SIMD_SSE);
     CHECK(a == b);
-    CHECK(shim_live_allocs() == 0);
+    /* Golden hash: identical across -O0/-O2, SSE/PHYS_NO_SIMD, -march=native and sanitizers
+     * on x86-64 gcc 14 / glibc (the scenario uses libm cosf/sinf, so a different libm may
+     * legitimately differ: re-baseline per platform, never per build flag). A change here
+     * means simulation results changed: update deliberately and say why in the commit. */
+    const uint64_t golden = 0xb02e9b2931ff9a78ull;
+    CHECKF(a == golden, "hash %016llx != golden %016llx", (unsigned long long)a, (unsigned long long)golden);
+    CHECKF(sc_mem_tag_bytes(SC_MEM_PHYSICS) == 0, "%zu physics bytes live", sc_mem_tag_bytes(SC_MEM_PHYSICS));
+    size_t leaked = test_core_shutdown();
+    CHECKF(leaked == 0, "%zu bytes leaked", leaked);
     return test_summary("test_phys_determinism");
 }

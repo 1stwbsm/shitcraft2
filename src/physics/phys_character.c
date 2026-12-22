@@ -77,6 +77,13 @@ void sc_character_move(sc_character c, const sc_character_input *in, float dt)
     ch->knock = v3_scale(ch->knock, phys_maxf(0.0f, 1.0f - damp * dt));
     phys_voxel_src src = { NULL };
     phys_kcc_step(&ch->kcc, &src, v3_add(wish, ch->knock), in->jump, dt);
+    /* Knockback must not keep pushing into a wall it hit (it would re-apply every tick):
+     * remove the component going into each surface touched by this move. */
+    for (int32_t i = 0; i < ch->kcc.hit_count; ++i) {
+        sc_vec3 n = ch->kcc.hit_normals[i];
+        float dn = ch->knock.x * n.x + ch->knock.z * n.z;
+        if (dn < 0.0f) { ch->knock.x -= n.x * dn; ch->knock.z -= n.z * dn; }
+    }
 }
 
 sc_vec3 sc_character_get_pos(sc_character c)

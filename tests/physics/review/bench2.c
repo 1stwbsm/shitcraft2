@@ -25,7 +25,7 @@ int main(void)
     static phys_voxel_contact vc[64];
     uint64_t r0 = shim_world_reads();
     double a = shim_now_ms(); int64_t man = 0;
-    for (int f = 0; f < F; ++f) for (int i = 0; i < D; ++i) man += phys_voxel_collide(&src, &deb[i], 0.02f, vc, 64);
+    for (int f = 0; f < F; ++f) for (int i = 0; i < D; ++i) man += phys_voxel_collide(&src, &deb[i], 0.02f, vc, 64, NULL);
     double t_full = (shim_now_ms() - a) / F;
     double reads_per = (double)(shim_world_reads() - r0) / (F * D);
     /* reads only: same region logic */

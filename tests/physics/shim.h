@@ -1,12 +1,14 @@
 /*
- * shim.h — Test-only fake world + core services for physics unit tests.
+ * shim.h — Test support for physics unit tests: fake voxel world (fake_world.c), harness and
+ *   core start/stop (test_util.c). The sc_core symbols come from the real sc_core when it is
+ *   linked, otherwise from core_shim.c.
  *
  * Owner: physics (tests/physics/). Never linked into the game.
  * Thread-safety: single-threaded tests only.
  *
  * World: block ids stored in a dense grid X,Z in [-SHIM_HALF, SHIM_HALF), Y in [0, SHIM_H).
  * Outside the grid everything is air. Registry: 0 air, 1 stone (solid), 2 water (fluid, not
- * solid), 3 glass (solid).
+ * solid), 3 glass (solid). Snapshots are real copies taken at acquire time.
  */
 #ifndef PHYS_TEST_SHIM_H
 #define PHYS_TEST_SHIM_H
@@ -25,9 +27,10 @@ void shim_world_clear(void);
 void shim_world_set(int32_t x, int32_t y, int32_t z, sc_block_id id);
 void shim_world_fill(int32_t x0, int32_t y0, int32_t z0, int32_t x1, int32_t y1, int32_t z1, sc_block_id id); /* inclusive */
 uint64_t shim_world_reads(void);
-size_t shim_live_allocs(void);
 
-double shim_now_ms(void);   /* wall clock for benchmarks only */
+double shim_now_ms(void);      /* wall clock for benchmarks only */
+void   test_core_init(void);   /* call first in main(): starts the real core if linked */
+size_t test_core_shutdown(void);/* call last: returns leaked bytes (real core or shim) */
 
 /* ---- tiny test harness ------------------------------------------------------------- */
 extern int g_test_failures;
