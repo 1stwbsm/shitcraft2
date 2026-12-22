@@ -131,6 +131,15 @@ static sc_block_id g_checker_mixed(int x, int y, int z, uint32_t s) {
     static const sc_block_id k[4] = { B_STONE, B_LEAVES, B_GLASS, B_WATER };
     return k[(uint32_t)(x * 7 + y * 3 + z) & 3u];
 }
+static sc_block_id g_checker_cutout2(int x, int y, int z, uint32_t s) {
+    (void)s; return ((x + y + z) & 1) ? B_LEAVES : B_LEAVES2;
+}
+static sc_block_id g_checker_glass2(int x, int y, int z, uint32_t s) {
+    (void)s; return ((x + y + z) & 1) ? B_GLASS : B_GLASS2;
+}
+static sc_block_id g_checker_panel(int x, int y, int z, uint32_t s) {
+    (void)s; return ((x + y + z) & 1) ? B_PANEL : B_STONE;
+}
 static sc_block_id g_noise50(int x, int y, int z, uint32_t s) {
     (void)s;
     return (tw_hash3(11u, x, y, z) & 1u) ? B_STONE : B_AIR;
@@ -158,6 +167,10 @@ int main(int argc, char **argv) {
     bench_synthetic(ctx, "worst: checkerboard stone", reps, g_checker, false);
     bench_synthetic(ctx, "worst: checkerboard stone+light", reps, g_checker, true);
     bench_synthetic(ctx, "worst: checkerboard 4 layers+light", reps, g_checker_mixed, true);
+    bench_synthetic(ctx, "worst: 2-cutout checker", reps, g_checker_cutout2, false);
+    bench_synthetic(ctx, "worst: 2-cutout checker+light", reps, g_checker_cutout2, true);
+    bench_synthetic(ctx, "worst: 2-glass checker+light", reps, g_checker_glass2, true);
+    bench_synthetic(ctx, "worst: panel/stone checker+light", reps, g_checker_panel, true);
     bench_synthetic(ctx, "random 50% stone+light", reps, g_noise50, true);
     bench_synthetic(ctx, "solid enclosed", reps, g_solid, false);
     bench_synthetic(ctx, "empty", reps, g_empty, false);

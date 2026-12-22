@@ -14,8 +14,9 @@
  *        +/-Y faces, slice y, row z:  E[y][z] & ~O[y+-1][z]      (bits over x)
  *        +/-Z faces, slice z, row y:  E[y][z] & ~O[y][z+-1]      (bits over x)
  *        +/-X faces: E[y][z] & ~(O[y][z] >> 1 or << 1), bits scattered to slice x, row z, bit y
- *      Cutout / translucent / fluid cells (usually few) are tested per cell with their
- *      layer-specific rules (see mesh.h, docs/mesher/MESHER.md) into their own bit rows.
+ *      The same masks run for every layer (E = cells of that layer). Only faces whose front
+ *      cell has the same layer need a per-face check (translucent/fluid cull group, cutout id
+ *      with SC_MESH_CULL_CUTOUT_SAME); see docs/mesher/MESHER.md.
  *   3. Per slice: the occupancy rows of the plane in front of the faces give AO for 32 faces at
  *      once, bit-sliced (2-bit AO per corner as two 32-bit planes). A 64-bit key per visible
  *      unit face = texture layer | 4 x AO | 4 x sky | 4 x block light.
@@ -38,6 +39,8 @@
  * Only occluders (full opaque cubes) occlude. Translucent and fluid faces get ao = 3.
  * Smooth light per vertex: rounded mean over the front cell, side1, side2 and corner, skipping
  * occluders (and the corner when both sides are occluders), separately for sky and block.
+ * Dense slices (>= MESH_LIGHT_GRID_MIN_FACES faces) compute it once per vertex on a 33x33 grid,
+ * which gives identical results (tested against the naive mesher).
  */
 #include "mesh.h"
 
@@ -91,6 +94,10 @@ static inline int mesh_popcnt64(uint64_t x) { return __builtin_popcountll(x); }
 #define KEY_SKY_SHIFT 24
 #define KEY_BLK_SHIFT 40
 
+/* Slices with at least this many visible faces compute smooth light once per vertex
+ * (33x33 grid, ~2.2k cell reads) instead of per face corner (up to 16 reads per face). */
+#define MESH_LIGHT_GRID_MIN_FACES 96u
+
 struct sc_mesh_tables {
     uint32_t  count;
     uint8_t  *cls;          /* [65536] occluder | layer << 1; ids >= count are 0 (air), so
@@ -115,13 +122,12 @@ struct sc_mesh_ctx {
     uint32_t           flags;
     /* scratch */
     uint64_t occx[P][P];    /* [y][z] occluders, bits over x */
-    uint64_t emitx[P][P];   /* [y][z] opaque-layer emitters, bits over x */
-    uint64_t otherx[P][P];  /* [y][z] cutout/translucent/fluid cells, bits over x */
     uint64_t occy[P][P];    /* [z][x] occluders, bits over y */
+    uint64_t lay[SC_MESH_STREAM_COUNT][P][P];    /* [stream][y][z] cells of layer stream+1, bits over x */
+    uint32_t streams_present;                    /* bit per stream with any cell in the 34^3 box */
     uint32_t rows[SC_MESH_STREAM_COUNT][N][N];   /* current face: [stream][slice][row] bits */
     uint64_t keys[N][N];                         /* current slice: [row][bit] */
-    uint32_t other_count;
-    uint32_t other_cells[N * N * N];  /* packed padded coords of non-opaque interior cells */
+    uint8_t  vlight[N + 1][N + 1];               /* current slice: smoothed light per vertex [row][bit] */
     /* output */
     mesh_stream_buf out[SC_MESH_STREAM_COUNT];
 };
@@ -293,7 +299,8 @@ static bool mesh_classify(sc_mesh_ctx *ctx) {
         for (int z = 0; z < P; ++z) {
             const sc_block_id *row = ctx->blocks + SC_MESH_PIDX(0, y, z);
             uint64_t *oy = ctx->occy[z];
-            uint64_t o = 0, e = 0, t = 0;
+            uint64_t o = 0;
+            uint64_t lm[SC_LAYER_FLUID + 1] = { 0, 0, 0, 0, 0 };   /* per render layer */
             /* Uniform rows (all air, all stone, all water...) dominate real sections: detect
              * with 64-bit word compares (34 ids = 8 x 4 ids + 2 ids) and classify once. */
             const uint64_t pat = (uint64_t)row[0] * 0x0001000100010001ull;
@@ -312,42 +319,31 @@ static bool mesh_classify(sc_mesh_ctx *ctx) {
                     o = full;
                     for (int x = 0; x < P; ++x) oy[x] |= ybit;
                 }
-                if (layer == SC_LAYER_OPAQUE) e = full;
-                else if (layer >= SC_LAYER_CUTOUT) t = full;
+                lm[layer] = full;
             } else {
                 for (int x = 0; x < P; ++x) {
                     const uint32_t c = cls_of[row[x]];
                     const uint32_t layer = CLS_LAYER(c);
                     const uint64_t oc = c & CLS_OCCLUDER;
                     o |= oc << x;
-                    e |= (uint64_t)(layer == SC_LAYER_OPAQUE) << x;
-                    t |= (uint64_t)(layer >= SC_LAYER_CUTOUT) << x;
+                    lm[layer] |= 1ull << x;
                     oy[x] |= oc << y;
                     layers |= 1u << layer;
                 }
             }
             ctx->occx[y][z] = o;
-            ctx->emitx[y][z] = e;
-            ctx->otherx[y][z] = t;
+            for (int st = 0; st < SC_MESH_STREAM_COUNT; ++st) ctx->lay[st][y][z] = lm[st + 1];
         }
     }
 
-    ctx->other_count = 0;
+    ctx->streams_present = (layers >> 1) & 0xFu;   /* bit st <=> layer st+1 occurs */
     uint64_t any = 0;
-    const bool has_other = (layers >> SC_LAYER_CUTOUT) != 0;
-    for (int y = 1; y <= N; ++y) {
-        for (int z = 1; z <= N; ++z) {
-            any |= ctx->emitx[y][z];
-            if (!has_other) continue;
-            uint64_t m = ctx->otherx[y][z] & INTERIOR_BITS;
-            while (m) {
-                const uint32_t x = (uint32_t)mesh_ctz64(m);
-                m &= m - 1;
-                ctx->other_cells[ctx->other_count++] = x | ((uint32_t)y << 6) | ((uint32_t)z << 12);
-            }
-        }
+    for (int st = 0; st < SC_MESH_STREAM_COUNT; ++st) {
+        if (!(ctx->streams_present & (1u << st))) continue;
+        for (int y = 1; y <= N; ++y)
+            for (int z = 1; z <= N; ++z) any |= ctx->lay[st][y][z];
     }
-    return (any & INTERIOR_BITS) || ctx->other_count;
+    return (any & INTERIOR_BITS) != 0;
 }
 
 /* ===================================== faces ======================================== */
@@ -375,6 +371,38 @@ static void mesh_slice_keys(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int strea
         const_bits |= ((uint64_t)(ctx->default_light & 15u) * 0x1111u) << KEY_BLK_SHIFT;
     }
     if (!do_ao) const_bits |= 0xFFull << KEY_AO_SHIFT;
+
+    /* Dense slices: smooth light per VERTEX once (33x33) instead of per face corner. Exact:
+     * every face touching a vertex sees the same 2x2 front cells; the per-face rule differs
+     * only when both sides are occluders, and then the result is the front cell alone. */
+    bool grid = false;
+    if (light) {
+        uint32_t nfaces = 0;
+        for (int r = 0; r < N; ++r) nfaces += (uint32_t)mesh_popcnt32(rows[r]);
+        grid = nfaces >= MESH_LIGHT_GRID_MIN_FACES;
+    }
+    if (grid) {
+        const int32_t plane = (s + 1 + fc->sgn) * k_stride[fc->d];
+        uint8_t csky[P][P], cblk[P][P], ccnt[P][P];   /* per padded front cell [row][bit] */
+        for (int pr = 0; pr < P; ++pr) {
+            const uint64_t occ = fr[pr];
+            const uint8_t *lrow = light + plane + pr * fc->sv;
+            for (int pb = 0; pb < P; ++pb) {
+                const uint32_t free_ = (uint32_t)(~occ >> pb) & 1u;
+                const uint32_t l = lrow[pb * fc->su] * free_;
+                csky[pr][pb] = (uint8_t)(l >> 4);
+                cblk[pr][pb] = (uint8_t)(l & 15u);
+                ccnt[pr][pb] = (uint8_t)free_;
+            }
+        }
+        for (int vr = 0; vr <= N; ++vr)
+            for (int vb = 0; vb <= N; ++vb) {
+                const uint32_t n = (uint32_t)ccnt[vr][vb] + ccnt[vr][vb + 1] + ccnt[vr + 1][vb] + ccnt[vr + 1][vb + 1];
+                const uint32_t sk = (uint32_t)csky[vr][vb] + csky[vr][vb + 1] + csky[vr + 1][vb] + csky[vr + 1][vb + 1];
+                const uint32_t bl = (uint32_t)cblk[vr][vb] + cblk[vr][vb + 1] + cblk[vr + 1][vb] + cblk[vr + 1][vb + 1];
+                ctx->vlight[vr][vb] = (uint8_t)((k_light_avg[n][sk] << 4) | k_light_avg[n][bl]);
+            }
+    }
 
     for (int r = 0; r < N; ++r) {
         uint32_t bits = rows[r];
@@ -407,7 +435,16 @@ static void mesh_slice_keys(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int strea
                     key |= ao << (KEY_AO_SHIFT + 2 * k);
                 }
             }
-            if (light) {
+            if (grid) {
+                const uint32_t lf = light[idx + fc->sd];
+                for (int k = 0; k < 4; ++k) {
+                    const int cb = fc->corner[k][0], cr = fc->corner[k][1];
+                    const uint32_t lone = (s1m[k] >> b) & (s2m[k] >> b) & 1u;   /* side+side */
+                    const uint32_t l = lone ? lf : ctx->vlight[r + cr][b + cb];
+                    key |= (uint64_t)(l >> 4) << (KEY_SKY_SHIFT + 4 * k);
+                    key |= (uint64_t)(l & 15u) << (KEY_BLK_SHIFT + 4 * k);
+                }
+            } else if (light) {
                 const int32_t front = idx + fc->sd;
                 for (int k = 0; k < 4; ++k) {
                     const int32_t du = fc->corner[k][0] ? fc->su : -fc->su;
@@ -502,79 +539,94 @@ static bool mesh_slice_merge(sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int stre
     return true;
 }
 
-/* Is the face of non-opaque cell `idx` toward neighbour `nidx` visible? */
-static inline bool mesh_other_face_visible(const sc_mesh_ctx *ctx, int32_t idx, int32_t nidx,
-                                           uint32_t layer) {
+/* Resolves faces whose neighbour has the same (non-occluding) layer: cutout faces are culled
+ * between identical ids only with SC_MESH_CULL_CUTOUT_SAME; translucent / fluid faces are
+ * culled between members of the same cull group (e.g. all water levels). Both ids are valid:
+ * an id >= sc_block_count() classifies as air and never reaches here. */
+static inline bool mesh_same_layer_culled(const sc_mesh_ctx *ctx, int st, int32_t idx, int32_t nidx) {
     const sc_block_id a = ctx->blocks[idx], b = ctx->blocks[nidx];
-    const uint32_t nc = ctx->tables->cls[b];
-    if (nc & CLS_OCCLUDER) return false;
-    if (CLS_LAYER(nc) != layer) return true;
-    if (layer == SC_LAYER_CUTOUT)
-        return !((ctx->flags & SC_MESH_CULL_CUTOUT_SAME) && a == b);
-    /* translucent / fluid: cull between members of the same cull group (e.g. water levels).
-     * Both ids are known-valid: an out-of-range id classifies as air and never gets here. */
-    return ctx->tables->cull_group[a] != ctx->tables->cull_group[b];
+    if (st == SC_MESH_STREAM_CUTOUT) return (ctx->flags & SC_MESH_CULL_CUTOUT_SAME) && a == b;
+    return ctx->tables->cull_group[a] == ctx->tables->cull_group[b];
 }
 
-/* Fills ctx->rows[*] for face fc; returns the per-stream "has faces" mask and per-stream
- * slice masks in slice_any. Adds the number of visible unit faces to *visible. */
-static uint32_t mesh_face_rows(sc_mesh_ctx *ctx, const mesh_face_ctx *fc,
-                               uint32_t slice_any[SC_MESH_STREAM_COUNT], uint32_t *visible) {
-    uint32_t used = 0;
-    uint32_t (*rows)[N] = ctx->rows[SC_MESH_STREAM_OPAQUE];
-    uint32_t sa = 0, vis_count = 0;
-    if (fc->d == 0) {
-        memset(rows, 0, sizeof(ctx->rows[0]));
-        for (int y = 1; y <= N; ++y) {
-            for (int z = 1; z <= N; ++z) {
-                const uint64_t e = ctx->emitx[y][z];
-                if (!e) continue;
-                const uint64_t o = ctx->occx[y][z];
-                uint64_t vis = e & ~(fc->neg ? (o << 1) : (o >> 1)) & INTERIOR_BITS;
-                if (!vis) continue;
-                vis_count += (uint32_t)mesh_popcnt64(vis);
-                sa |= (uint32_t)(vis >> 1);
-                const uint32_t bbit = 1u << (y - 1);
-                do {
-                    rows[mesh_ctz64(vis) - 1][z - 1] |= bbit;
-                    vis &= vis - 1;
-                } while (vis);
-            }
-        }
-    } else {
-        for (int s = 0; s < N; ++s) {
-            uint32_t any = 0;
-            for (int r = 0; r < N; ++r) {
-                uint64_t e, o;
-                if (fc->d == 1) { e = ctx->emitx[s + 1][r + 1]; o = ctx->occx[s + 1 + fc->sgn][r + 1]; }
-                else            { e = ctx->emitx[r + 1][s + 1]; o = ctx->occx[r + 1][s + 1 + fc->sgn]; }
-                const uint32_t v = (uint32_t)((e & ~o) >> 1);
-                rows[s][r] = v;
-                any |= v;
-                vis_count += (uint32_t)mesh_popcnt32(v);
-            }
-            if (any) sa |= 1u << s;
+/* Visible faces of padded row (y,z) / column bits: vis = E & ~O(front). For streams with a
+ * same-layer rule, faces whose front cell is the same layer (amb) are checked per face.
+ * e, o, n: emitter, occluder and same-layer masks of the FRONT cells aligned to the emitter
+ * bits; base: padded index of bit 0 of this row; bstride: padded stride of one bit. */
+static inline uint64_t mesh_vis_bits(const sc_mesh_ctx *ctx, const mesh_face_ctx *fc, int st,
+                                     uint64_t e, uint64_t o_front, uint64_t n_front,
+                                     int32_t base, int32_t bstride) {
+    uint64_t vis = e & ~o_front & INTERIOR_BITS;
+    if (st != SC_MESH_STREAM_OPAQUE) {
+        uint64_t amb = vis & n_front;
+        if (st == SC_MESH_STREAM_CUTOUT && !(ctx->flags & SC_MESH_CULL_CUTOUT_SAME)) amb = 0;
+        while (amb) {
+            const int i = mesh_ctz64(amb);
+            amb &= amb - 1;
+            const int32_t idx = base + i * bstride;
+            if (mesh_same_layer_culled(ctx, st, idx, idx + fc->sd)) vis &= ~(1ull << i);
         }
     }
-    slice_any[SC_MESH_STREAM_OPAQUE] = sa;
-    if (sa) used |= 1u;
+    return vis;
+}
 
-    for (int st = 1; st < SC_MESH_STREAM_COUNT; ++st) slice_any[st] = 0;
-    if (ctx->other_count) {
-        for (int st = 1; st < SC_MESH_STREAM_COUNT; ++st) memset(ctx->rows[st], 0, sizeof(ctx->rows[0]));
-        for (uint32_t i = 0; i < ctx->other_count; ++i) {
-            const uint32_t pc = ctx->other_cells[i];
-            const int c[3] = { (int)(pc & 63u), (int)((pc >> 6) & 63u), (int)((pc >> 12) & 63u) };
-            const int32_t idx = SC_MESH_PIDX(c[0], c[1], c[2]);
-            const uint32_t layer = CLS_LAYER(ctx->tables->cls[ctx->blocks[idx]]);
-            if (!mesh_other_face_visible(ctx, idx, idx + fc->sd, layer)) continue;
-            const int st = (int)layer - 1;
-            const int s = c[fc->d] - 1;
-            ctx->rows[st][s][c[fc->bv] - 1] |= 1u << (c[fc->bu] - 1);
-            slice_any[st] |= 1u << s;
-            used |= 1u << st;
-            ++vis_count;
+/* Fills ctx->rows[st] for face fc and every present stream; returns the per-stream "has faces"
+ * mask and per-stream slice masks in slice_any. Adds the visible unit faces to *visible.
+ * Every layer uses the same bit arithmetic as opaque: E = cells of the stream's layer,
+ * O = occluders. Only same-layer neighbours need a per-face id / cull-group check. */
+static uint32_t mesh_face_rows(sc_mesh_ctx *ctx, const mesh_face_ctx *fc,
+                               uint32_t slice_any[SC_MESH_STREAM_COUNT], uint32_t *visible) {
+    uint32_t used = 0, vis_count = 0;
+    for (int st = 0; st < SC_MESH_STREAM_COUNT; ++st) {
+        slice_any[st] = 0;
+        if (!(ctx->streams_present & (1u << st))) continue;
+        const uint64_t (*E)[P] = (const uint64_t (*)[P])ctx->lay[st];
+        uint32_t (*rows)[N] = ctx->rows[st];
+        uint32_t sa = 0;
+        if (fc->d == 0) {
+            /* X faces: the front cell is the neighbouring bit of the same x-row; bits scatter
+             * to slice x, row z, bit y. */
+            memset(rows, 0, sizeof(ctx->rows[0]));
+            for (int y = 1; y <= N; ++y) {
+                for (int z = 1; z <= N; ++z) {
+                    const uint64_t e = E[y][z];
+                    if (!(e & INTERIOR_BITS)) continue;
+                    const uint64_t o = ctx->occx[y][z];
+                    const uint64_t of = fc->neg ? (o << 1) : (o >> 1);
+                    const uint64_t nf = fc->neg ? (e << 1) : (e >> 1);
+                    uint64_t vis = mesh_vis_bits(ctx, fc, st, e, of, nf, SC_MESH_PIDX(0, y, z), 1);
+                    if (!vis) continue;
+                    vis_count += (uint32_t)mesh_popcnt64(vis);
+                    sa |= (uint32_t)(vis >> 1);
+                    const uint32_t bbit = 1u << (y - 1);
+                    do {
+                        rows[mesh_ctz64(vis) - 1][z - 1] |= bbit;
+                        vis &= vis - 1;
+                    } while (vis);
+                }
+            }
+        } else {
+            /* Y faces: slice y, row z; Z faces: slice z, row y; bits over x, front = adjacent row */
+            for (int s = 0; s < N; ++s) {
+                uint32_t any = 0;
+                for (int r = 0; r < N; ++r) {
+                    int y, z, fy, fz;
+                    if (fc->d == 1) { y = s + 1; z = r + 1; fy = y + fc->sgn; fz = z; }
+                    else            { y = r + 1; z = s + 1; fy = y; fz = z + fc->sgn; }
+                    const uint64_t e = E[y][z];
+                    uint32_t v = 0;
+                    if (e & INTERIOR_BITS)
+                        v = (uint32_t)(mesh_vis_bits(ctx, fc, st, e, ctx->occx[fy][fz], E[fy][fz],
+                                                     SC_MESH_PIDX(0, y, z), 1) >> 1);
+                    rows[s][r] = v;
+                    any |= v;
+                    vis_count += (uint32_t)mesh_popcnt32(v);
+                }
+                if (any) sa |= 1u << s;
+            }
         }
+        slice_any[st] = sa;
+        if (sa) used |= 1u << st;
     }
     *visible += vis_count;
     return used;
