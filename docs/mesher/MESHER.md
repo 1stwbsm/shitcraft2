@@ -28,9 +28,13 @@ Link `sc_world_mesh` (the INTERFACE target from `mesh.cmake`) to get `mesh.h` on
   `SC_MESH_INITIAL_QUADS` (4096) quads each, 128 KiB per stream: 591 KiB in total (`t_shrink`).
 - Streams grow by doubling, clamped at `SC_MESH_MAX_QUADS` = 196 608 quads (6 MiB per stream).
 - Shrink policy: at the end of each `sc_mesh_section`, a stream whose capacity exceeds 4×4096 and
-  that the call filled to less than 1/4 is realloc'd down to the smallest 4096·2^k that holds its
-  quads. One pathological section therefore holds memory only until that worker's next ordinary
-  section; `sc_mesh_ctx_trim` releases it immediately. Steady state is about 0.6 MiB per worker
+  that the call filled to less than 1/4 counts as under-used. After
+  `SC_MESH_SHRINK_AFTER_CALLS` (8) consecutive under-used calls it is realloc'd down to the
+  smallest 4096·2^k that holds its quads; the live output is preserved. A well-used call resets
+  the count, so alternating big and small sections don't thrash. A pathological section holds
+  memory for at most 8 more calls on that worker; `sc_mesh_ctx_trim` releases it immediately.
+- Out of memory: `sc_mesh_section` returns false with every stream empty (`face_first[6] == 0`),
+  leaks nothing and leaves the ctx usable (`t_oom`, via the shim's injection hook). Steady state is about 0.6 MiB per worker
   (more only while a terrain section needs more than 4096 quads in a stream), so 11 workers use
   about 6.5 MiB of the 128 MiB SC_MEM_MESH budget. The worst transient is 4 × 6 MiB per worker.
 
