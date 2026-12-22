@@ -30,8 +30,11 @@ for precision far from the world origin.
 ## Indices and triangle split
 
 Every quad is 4 consecutive vertices. Use **one shared static index buffer** with the pattern
-`{0,1,2, 2,3,0} + 4*q`, sized for the largest section (98 304 quads in the checkerboard worst
-case, so 589 824 `uint32` indices = 2.25 MiB, shared by all sections).
+`{0,1,2, 2,3,0} + 4*q`. Size it for `SC_MESH_MAX_QUADS` = 6·32³ = **196 608 quads per stream**,
+the upper bound reached by a 3D checkerboard of two cutout textures or two glass cull groups,
+where every face of every block is visible and unmerged. That's **1 179 648 `uint32` indices =
+4.5 MiB**, shared by all sections and streams. (The opaque-only worst cases are lower: 98 304
+for stone/air, 101 376 for an opaque-layer non-occluder against stone.)
 
 The mesher bakes the AO anisotropy fix into the vertex order. With corners 0..3 CCW, if
 `ao0 + ao2 < ao1 + ao3` it emits the quad starting at corner 1 (1,2,3,0), so the fixed index
