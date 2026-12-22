@@ -45,12 +45,30 @@
 
 #include <string.h>
 
-#if defined(_MSC_VER)
+/* Bit intrinsics. Callers never pass 0 to ctz. MSVC x64 uses intrinsics; other MSVC targets
+ * (ARM64, x86) use portable code (no __popcnt on ARM64, no _BitScanForward64 on x86). */
+#if defined(_MSC_VER) && defined(_M_X64)
 #  include <intrin.h>
 static inline int mesh_ctz32(uint32_t x) { unsigned long i; _BitScanForward(&i, x); return (int)i; }
 static inline int mesh_ctz64(uint64_t x) { unsigned long i; _BitScanForward64(&i, x); return (int)i; }
 static inline int mesh_popcnt32(uint32_t x) { return (int)__popcnt(x); }
 static inline int mesh_popcnt64(uint64_t x) { return (int)__popcnt64(x); }
+#elif defined(_MSC_VER)
+#  include <intrin.h>
+static inline int mesh_ctz32(uint32_t x) { unsigned long i; _BitScanForward(&i, x); return (int)i; }
+static inline int mesh_ctz64(uint64_t x) {
+    unsigned long i;
+    if ((uint32_t)x) { _BitScanForward(&i, (uint32_t)x); return (int)i; }
+    _BitScanForward(&i, (uint32_t)(x >> 32));
+    return (int)i + 32;
+}
+static inline int mesh_popcnt64(uint64_t x) {
+    x = x - ((x >> 1) & 0x5555555555555555ull);
+    x = (x & 0x3333333333333333ull) + ((x >> 2) & 0x3333333333333333ull);
+    x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0Full;
+    return (int)((x * 0x0101010101010101ull) >> 56);
+}
+static inline int mesh_popcnt32(uint32_t x) { return mesh_popcnt64(x); }
 #else
 static inline int mesh_ctz32(uint32_t x) { return __builtin_ctz(x); }
 static inline int mesh_ctz64(uint64_t x) { return __builtin_ctzll(x); }
@@ -65,7 +83,7 @@ static inline int mesh_popcnt64(uint64_t x) { return __builtin_popcountll(x); }
 #define CLS_OCCLUDER    0x01u
 #define CLS_LAYER(c)    ((uint32_t)(c) >> 1)
 
-#define INITIAL_QUADS   4096u
+#define INITIAL_QUADS   ((uint32_t)SC_MESH_INITIAL_QUADS)
 
 /* Key layout (also the merge criterion): [0..15] tex, [16..23] ao 2 bits x corner k,
  * [24..39] sky 4 bits x k, [40..55] block light 4 bits x k. */
@@ -216,8 +234,11 @@ size_t sc_mesh_ctx_bytes(const sc_mesh_ctx *ctx) {
     return b;
 }
 
+/* Doubles capacity, clamped to SC_MESH_MAX_QUADS (a stream can never need more). */
 static bool mesh_grow(mesh_stream_buf *sb) {
-    const uint32_t ncap = sb->cap_quads * 2u;
+    uint32_t ncap = sb->cap_quads * 2u;
+    if (ncap > (uint32_t)SC_MESH_MAX_QUADS) ncap = (uint32_t)SC_MESH_MAX_QUADS;
+    if (ncap <= sb->cap_quads) return false;   /* unreachable: would exceed the bound */
     sc_mesh_vertex *nv = (sc_mesh_vertex *)SC_REALLOC(sb->verts,
                                                       (size_t)ncap * 4u * sizeof(sc_mesh_vertex),
                                                       SC_MEM_MESH);
@@ -225,6 +246,37 @@ static bool mesh_grow(mesh_stream_buf *sb) {
     sb->verts = nv;
     sb->cap_quads = ncap;
     return true;
+}
+
+/* Shrink policy (mesh.h), applied at the end of every sc_mesh_section(): if a stream's capacity
+ * exceeds 4 x initial and this call used < 1/4 of it, realloc down to the smallest
+ * initial x 2^k that holds this call's quads (initial in the common case). Realloc keeps the
+ * live output (at most cap/4 quads are copied). On failure the old buffer is kept. */
+static void mesh_shrink_policy(mesh_stream_buf *sb) {
+    if (sb->cap_quads <= 4u * INITIAL_QUADS || sb->quads >= sb->cap_quads / 4u) return;
+    uint32_t ncap = INITIAL_QUADS;
+    while (ncap < sb->quads) ncap *= 2u;
+    sc_mesh_vertex *nv = (sc_mesh_vertex *)SC_REALLOC(sb->verts,
+                                                      (size_t)ncap * 4u * sizeof(sc_mesh_vertex),
+                                                      SC_MEM_MESH);
+    if (!nv) return;
+    sb->verts = nv;
+    sb->cap_quads = ncap;
+}
+
+void sc_mesh_ctx_trim(sc_mesh_ctx *ctx) {
+    if (!ctx) return;
+    for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) {
+        mesh_stream_buf *sb = &ctx->out[s];
+        if (sb->cap_quads <= INITIAL_QUADS) continue;
+        sc_mesh_vertex *nv = SC_NEW_ARRAY(sc_mesh_vertex, INITIAL_QUADS * 4u, SC_MEM_MESH);
+        if (!nv) continue;
+        SC_FREE(sb->verts);   /* output already invalidated by contract */
+        sb->verts = nv;
+        sb->cap_quads = INITIAL_QUADS;
+        sb->quads = 0;
+        memset(sb->face_first, 0, sizeof(sb->face_first));
+    }
 }
 
 /* ===================================== classify ===================================== */
@@ -537,8 +589,9 @@ bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *
     ctx->default_light = in->default_light;
     ctx->flags = in->flags;
     for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) {
-        ctx->out[s].quads = 0;
-        memset(ctx->out[s].face_first, 0, sizeof(ctx->out[s].face_first));
+        mesh_stream_buf *sb = &ctx->out[s];
+        sb->quads = 0;
+        memset(sb->face_first, 0, sizeof(sb->face_first));
     }
 
     uint32_t visible = 0;
@@ -578,9 +631,8 @@ bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *
     for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s) {
         mesh_stream_buf *sb = &ctx->out[s];
         if (!ok) { sb->quads = 0; memset(sb->face_first, 0, sizeof(sb->face_first)); }
-        for (int f = 1; f <= SC_FACE_COUNT; ++f)   /* faces skipped via `continue` */
-            if (sb->face_first[f] < sb->face_first[f - 1]) sb->face_first[f] = sb->face_first[f - 1];
         sb->face_first[SC_FACE_COUNT] = sb->quads;
+        mesh_shrink_policy(sb);   /* before handing out the pointer */
         out->stream[s].verts = sb->verts;
         out->stream[s].quad_count = sb->quads;
         memcpy(out->stream[s].face_first, sb->face_first, sizeof(sb->face_first));
@@ -594,10 +646,10 @@ bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *
 
 /* ===================================== gather ======================================= */
 
-void sc_mesh_gather_snapshot(const sc_world_snapshot *snap, sc_ivec3 sc, sc_block_id *out) {
-    const int32_t bx = sc.x * N - 1, by = sc.y * N - 1, bz = sc.z * N - 1;
-    for (int y = 0; y < P; ++y)
-        for (int z = 0; z < P; ++z)
-            for (int x = 0; x < P; ++x)
-                out[SC_MESH_PIDX(x, y, z)] = sc_world_snapshot_get(snap, bx + x, by + y, bz + z);
+void sc_mesh_gather_snapshot(const sc_world_snapshot *snap, sc_ivec3 sc, sc_block_id *out_blocks,
+                             uint8_t *out_light) {
+    /* copy_box order (x fastest, then z, then y) == SC_MESH_PIDX on padded coordinates */
+    const sc_ivec3 min = { sc.x * N - 1, sc.y * N - 1, sc.z * N - 1 };
+    const sc_ivec3 size = { P, P, P };
+    sc_world_snapshot_copy_box(snap, min, size, out_blocks, out_light);
 }

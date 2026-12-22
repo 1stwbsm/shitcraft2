@@ -523,7 +523,8 @@ static void t_terrain_vs_naive(void) {
 static void t_random_vs_naive(void) {
     tw_world *w = tw_create(32, 32, 32);
     const sc_block_id pool[] = { B_STONE, B_DIRT, B_GRASS, B_LEAVES, B_GLASS, B_WATER, B_WATER_LOW, B_LAVA,
-                                 B_SAND, B_BARRIER, B_LOG, 999 };
+                                 B_SAND, B_BARRIER, B_LOG, B_PANEL, B_LEAVES2, B_GLASS2,
+                                 SC_BLOCK_INVALID, 999 };
     for (uint32_t seed = 1; seed <= 6; ++seed) {
         const uint32_t density = 20u + seed * 12u;   /* % filled */
         w->outside = (seed & 1) ? B_AIR : B_STONE;
@@ -593,15 +594,92 @@ static sc_block_id snap_get(const void *user, int32_t x, int32_t y, int32_t z) {
     return tw_get((const tw_world *)user, x, y, z);
 }
 
+static uint8_t snap_light(const void *user, int32_t x, int32_t y, int32_t z) {
+    return tw_light((const tw_world *)user, x, y, z);
+}
+
 static void t_gather(void) {
     tw_world *w = tw_create(96, 96, 96);
     tw_gen_terrain(w, 5u, 50, 20, 45);
-    sc_world_snapshot snap = { snap_get, w };
+    tw_compute_light(w, 2);
+    sc_world_snapshot snap = { snap_get, snap_light, w };
     static sc_block_id a[SC_MESH_PAD_VOLUME];
-    sc_mesh_gather_snapshot(&snap, (sc_ivec3){ 1, 1, 1 }, a);
-    tw_extract(w, 32, 32, 32, g_blocks, NULL);
-    CHECK(memcmp(a, g_blocks, sizeof(a)) == 0, "gather == extract");
+    static uint8_t al[SC_MESH_PAD_VOLUME];
+    const sc_ivec3 secs[3] = { { 1, 1, 1 }, { 0, 0, 0 }, { 2, 2, 2 } };   /* inner + borders */
+    for (int i = 0; i < 3; ++i) {
+        sc_mesh_gather_snapshot(&snap, secs[i], a, al);
+        tw_extract(w, secs[i].x * 32, secs[i].y * 32, secs[i].z * 32, g_blocks, g_light);
+        CHECK(memcmp(a, g_blocks, sizeof(a)) == 0, "gather ids == extract (sec %d)", i);
+        CHECK(memcmp(al, g_light, sizeof(al)) == 0, "gather light == extract (sec %d)", i);
+    }
+    sc_mesh_gather_snapshot(&snap, secs[0], a, NULL);   /* light optional */
     tw_destroy(w);
+}
+
+/* Worst cases per stream: every stream must stay <= SC_MESH_MAX_QUADS, and the all-faces
+ * cases must hit the bound exactly (proves the bound is tight). */
+static void t_max_quads(void) {
+    struct { const char *name; sc_block_id a, b; uint32_t expect_stream; uint32_t expect; } cases[] = {
+        { "cutout 2-texture checkerboard", B_LEAVES, B_LEAVES2, SC_MESH_STREAM_CUTOUT, SC_MESH_MAX_QUADS },
+        { "glass 2-group checkerboard", B_GLASS, B_GLASS2, SC_MESH_STREAM_TRANSLUCENT, SC_MESH_MAX_QUADS },
+        { "panel/stone checkerboard", B_PANEL, B_STONE, SC_MESH_STREAM_OPAQUE, 101376u },
+        { "stone/air checkerboard", B_STONE, B_AIR, SC_MESH_STREAM_OPAQUE, 98304u },
+    };
+    tw_world *w = tw_create(32, 32, 32);
+    for (size_t c = 0; c < SC_ARRAY_COUNT(cases); ++c) {
+        for (int y = 0; y < 32; ++y)
+            for (int z = 0; z < 32; ++z)
+                for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? cases[c].a : cases[c].b);
+        for (int lit = 0; lit < 2; ++lit) {
+            const sc_mesh_output *o;
+            verify_section(w, 0, 0, 0, lit != 0, 0, &o);
+            for (int s = 0; s < SC_MESH_STREAM_COUNT; ++s)
+                CHECK(o->stream[s].quad_count <= SC_MESH_MAX_QUADS, "%s stream %d: %u", cases[c].name, s,
+                      o->stream[s].quad_count);
+            CHECK(o->stream[cases[c].expect_stream].quad_count == cases[c].expect, "%s: %u quads, expected %u",
+                  cases[c].name, o->stream[cases[c].expect_stream].quad_count, cases[c].expect);
+            if (!lit) printf("  %-30s stream %u: %u quads (max %d)\n", cases[c].name, cases[c].expect_stream,
+                             o->stream[cases[c].expect_stream].quad_count, SC_MESH_MAX_QUADS);
+        }
+    }
+    tw_destroy(w);
+}
+
+/* Shrink policy: a pathological section grows a stream; the next ordinary section shrinks it
+ * back to SC_MESH_INITIAL_QUADS; output stays correct; trim releases immediately. */
+static void t_shrink(void) {
+    sc_mesh_ctx *ctx = sc_mesh_ctx_create(g_tables);
+    tw_world *w = tw_create(32, 32, 32);
+    const size_t base = sc_mesh_ctx_bytes(ctx);
+    for (int y = 0; y < 32; ++y)
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? B_LEAVES : B_LEAVES2);
+    tw_extract(w, 0, 0, 0, g_blocks, NULL);
+    sc_mesh_input in = { g_blocks, NULL, 0xF0, 0 };
+    sc_mesh_output o;
+    CHECK(sc_mesh_section(ctx, &in, &o), "mesh worst");
+    const size_t grown = sc_mesh_ctx_bytes(ctx);
+    CHECK(o.stream[SC_MESH_STREAM_CUTOUT].quad_count == SC_MESH_MAX_QUADS, "worst quads");
+    CHECK(grown <= base + (size_t)SC_MESH_MAX_QUADS * 32u, "growth clamped to MAX_QUADS (%zu)", grown - base);
+    tw_fill(w, B_AIR);
+    tw_set(w, 4, 4, 4, B_LEAVES);
+    tw_extract(w, 0, 0, 0, g_blocks, NULL);
+    CHECK(sc_mesh_section(ctx, &in, &o), "mesh small");
+    CHECK(o.stream[SC_MESH_STREAM_CUTOUT].quad_count == 6, "small after shrink: %u", o.stream[1].quad_count);
+    const size_t after = sc_mesh_ctx_bytes(ctx);
+    CHECK(after == base, "shrunk back: %zu vs %zu", after, base);
+    /* explicit trim */
+    for (int y = 0; y < 32; ++y)
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x) tw_set(w, x, y, z, ((x + y + z) & 1) ? B_GLASS : B_GLASS2);
+    tw_extract(w, 0, 0, 0, g_blocks, NULL);
+    CHECK(sc_mesh_section(ctx, &in, &o), "mesh worst 2");
+    sc_mesh_ctx_trim(ctx);
+    CHECK(sc_mesh_ctx_bytes(ctx) == base, "trim");
+    printf("  shrink: ctx %zu KiB -> worst %zu KiB -> next call %zu KiB (trim ok)\n", base / 1024, grown / 1024,
+           after / 1024);
+    tw_destroy(w);
+    sc_mesh_ctx_destroy(ctx);
 }
 
 /* ---- threads: independent contexts produce byte-identical output -------------------- */
@@ -668,7 +746,8 @@ int main(void) {
         { "solid", t_solid }, { "checkerboard", t_checkerboard }, { "ao_cases", t_ao_cases },
         { "layers", t_layers }, { "terrain_vs_naive", t_terrain_vs_naive },
         { "random_vs_naive", t_random_vs_naive }, { "seams", t_seams },
-        { "face_texture", t_face_texture }, { "gather", t_gather }, { "threads", t_threads },
+        { "face_texture", t_face_texture }, { "gather", t_gather }, { "max_quads", t_max_quads },
+        { "shrink", t_shrink }, { "threads", t_threads },
     };
     for (size_t i = 0; i < SC_ARRAY_COUNT(tests); ++i) {
         const int before = g_fails;

@@ -84,6 +84,9 @@ void shim_registry_init(void) {
     def(B_SAND, "t:sand", SC_LAYER_OPAQUE, SC_BF_SOLID | SC_BF_OPAQUE | SC_BF_FALLS, 8);
     def(B_BARRIER, "t:barrier", SC_LAYER_INVISIBLE, SC_BF_SOLID, 0);
     def(B_LOG, "t:log", SC_LAYER_OPAQUE, SC_BF_SOLID | SC_BF_OPAQUE, 9);
+    def(B_PANEL, "t:panel", SC_LAYER_OPAQUE, SC_BF_SOLID, 10);          /* no SC_BF_OPAQUE */
+    def(B_LEAVES2, "t:leaves_red", SC_LAYER_CUTOUT, SC_BF_SOLID, 11);
+    def(B_GLASS2, "t:glass_tinted", SC_LAYER_TRANSLUCENT, SC_BF_SOLID, 12);
     g_count = B_COUNT;
 }
 
@@ -92,4 +95,20 @@ uint32_t sc_block_count(void) { return g_count; }
 
 sc_block_id sc_world_snapshot_get(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z) {
     return s->get(s->user, x, y, z);
+}
+
+uint8_t sc_world_snapshot_get_light(const sc_world_snapshot *s, int32_t x, int32_t y, int32_t z) {
+    return s->get_light(s->user, x, y, z);
+}
+
+/* Contract (sc_world.h v2+): dense copy of [min, min+size), x fastest, then z, then y. */
+void sc_world_snapshot_copy_box(const sc_world_snapshot *s, sc_ivec3 min, sc_ivec3 size,
+                                sc_block_id *out_ids, uint8_t *out_light) {
+    size_t i = 0;
+    for (int32_t y = 0; y < size.y; ++y)
+        for (int32_t z = 0; z < size.z; ++z)
+            for (int32_t x = 0; x < size.x; ++x, ++i) {
+                if (out_ids) out_ids[i] = s->get(s->user, min.x + x, min.y + y, min.z + z);
+                if (out_light) out_light[i] = s->get_light(s->user, min.x + x, min.y + y, min.z + z);
+            }
 }

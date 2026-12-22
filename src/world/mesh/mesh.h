@@ -16,6 +16,13 @@
  *     same ctx or sc_mesh_ctx_destroy().
  * Memory: all allocations are SC_MEM_MESH via SC_ALLOC; buffers grow geometrically and are
  *   reused across calls (no per-quad allocation; steady-state meshing allocates nothing).
+ *   Growth doubles and is clamped at SC_MESH_MAX_QUADS (6 MiB per stream).
+ *   Shrink policy: at the end of every sc_mesh_section(), a stream buffer whose capacity
+ *   exceeds 4 x SC_MESH_INITIAL_QUADS and that this call filled to less than 1/4 is
+ *   realloc'd down to the smallest SC_MESH_INITIAL_QUADS x 2^k holding this call's quads
+ *   (output preserved). A pathological section therefore holds its memory only until the
+ *   worker's next ordinary section. sc_mesh_ctx_trim() releases everything above the initial
+ *   capacity right away, once the caller has copied the output.
  *
  * Input layout ("padded section"): SC_MESH_PAD^3 = 34^3 entries covering section-local block
  * coordinates [-1, 32] on each axis (the section plus a one-block border copied from the six
@@ -37,6 +44,11 @@
 #define SC_MESH_SIZE  SC_SECTION_SIZE          /* 32 */
 #define SC_MESH_PAD   (SC_SECTION_SIZE + 2)    /* 34 */
 #define SC_MESH_PAD_VOLUME (SC_MESH_PAD * SC_MESH_PAD * SC_MESH_PAD)   /* 39304 */
+/* Upper bound on quads in ONE stream of one section: every face of every block, unmerged
+ * (e.g. a 3D checkerboard of two cutout textures or two glass cull groups). Size shared index
+ * buffers from this: 6 indices per quad = 1 179 648 uint32 indices = 4.5 MiB. */
+#define SC_MESH_MAX_QUADS  (6 * SC_MESH_SIZE * SC_MESH_SIZE * SC_MESH_SIZE)   /* 196608 */
+#define SC_MESH_INITIAL_QUADS 4096   /* per-stream starting / shrink-back capacity */
 /* Padded index; px,py,pz in [0, 33] (= section-local coordinate + 1). */
 #define SC_MESH_PIDX(px, py, pz) ((px) + SC_MESH_PAD * ((pz) + SC_MESH_PAD * (py)))
 
@@ -148,17 +160,21 @@ sc_mesh_ctx *sc_mesh_ctx_create(const sc_mesh_tables *tables);   /* any thread *
 void         sc_mesh_ctx_destroy(sc_mesh_ctx *ctx);
 /* Bytes currently held by the ctx (scratch + output capacity), for SC_MEM_MESH accounting. */
 size_t       sc_mesh_ctx_bytes(const sc_mesh_ctx *ctx);
+/* Shrinks every oversized output buffer back to SC_MESH_INITIAL_QUADS now. Invalidates the
+ * last sc_mesh_output. Optional; sc_mesh_section() applies the shrink policy automatically. */
+void         sc_mesh_ctx_trim(sc_mesh_ctx *ctx);
 
 /* Meshes one section. Returns false only on out-of-memory (output then empty).
+ * Every stream's quad_count <= SC_MESH_MAX_QUADS.
  * Thread: the calling worker owns ctx for the duration. */
 bool sc_mesh_section(sc_mesh_ctx *ctx, const sc_mesh_input *in, sc_mesh_output *out);
 
 /* ---------------- gathering input from the world -------------------------------------- */
-/* Copies the padded 34^3 block array for section `section_coord` (section units) out of a
- * snapshot that covers at least [sec*32-1, sec*32+32] on every axis. Any thread holding the
- * snapshot. Light is not available through the v1 snapshot contract; see
- * docs/mesher/PROPOSAL-snapshot-padded-copy.md. */
+/* Copies the padded 34^3 block ids (and light, if out_light != NULL) for section
+ * `section_coord` (section units) out of a snapshot covering [sec*32-1, sec*32+32] on every
+ * axis, with one sc_world_snapshot_copy_box call (its x, z, y order matches SC_MESH_PIDX).
+ * Any thread holding the snapshot. */
 void sc_mesh_gather_snapshot(const sc_world_snapshot *snap, sc_ivec3 section_coord,
-                             sc_block_id *out_blocks);
+                             sc_block_id *out_blocks, uint8_t *out_light);
 
 #endif /* SC_WORLD_MESH_H */

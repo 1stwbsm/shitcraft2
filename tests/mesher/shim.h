@@ -15,15 +15,21 @@
 /* Test block ids. */
 enum {
     B_AIR = 0, B_STONE, B_DIRT, B_GRASS, B_LEAVES, B_GLASS, B_WATER, B_WATER_LOW, B_LAVA,
-    B_SAND, B_BARRIER /* invisible layer */, B_LOG, B_COUNT
+    B_SAND, B_BARRIER /* invisible layer */, B_LOG,
+    B_PANEL      /* opaque layer WITHOUT SC_BF_OPAQUE: emits faces, culls/occludes nothing */,
+    B_LEAVES2    /* second cutout texture */,
+    B_GLASS2     /* second translucent cull group (tinted glass) */,
+    B_COUNT
 };
 
 void shim_registry_init(void);
 long shim_live_allocs(void);      /* SC_ALLOC'd blocks not yet freed */
 
-/* Fake snapshot: a callback-backed box so sc_mesh_gather_snapshot can be exercised. */
+/* Fake snapshot: a callback-backed box so sc_mesh_gather_snapshot can be exercised.
+ * The shim implements sc_world_snapshot_get / _get_light / _copy_box on top of it. */
 struct sc_world_snapshot {
     sc_block_id (*get)(const void *user, int32_t x, int32_t y, int32_t z);
+    uint8_t     (*get_light)(const void *user, int32_t x, int32_t y, int32_t z);
     const void *user;
 };
 

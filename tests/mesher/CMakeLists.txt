@@ -32,8 +32,8 @@ set(_MESHER_TEST_COMMON
 
 function(_sc_mesher_target name main)
     add_executable(${name} ${_MESHER_TEST_COMMON} ${main})
-    target_include_directories(${name} PRIVATE ${_SC_ROOT}/include ${SC_MESH_INCLUDE_DIR}
-                               ${CMAKE_CURRENT_LIST_DIR})
+    target_include_directories(${name} PRIVATE ${_SC_ROOT}/include ${CMAKE_CURRENT_LIST_DIR})
+    target_link_libraries(${name} PRIVATE sc_world_mesh)   # mesh.h via the INTERFACE target
     if(MSVC)
         target_compile_options(${name} PRIVATE /W4 /WX)
     else()
