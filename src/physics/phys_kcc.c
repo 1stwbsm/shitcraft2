@@ -54,9 +54,10 @@ static sc_vec3 kcc_sweep(const phys_kcc *k, const phys_voxel_src *src, sc_vec3 p
     phys_sweep_hit h = phys_voxel_sweep_capsule(src, a, b, k->cfg.radius, d);
     if (out) *out = h;
     if (!h.hit) return v3_add(pos, d);
-    float len = v3_len(d);
-    float t = len > 1e-9f ? phys_maxf(0.0f, h.t - k->cfg.skin / len) : 0.0f;
-    return v3_madd(pos, d, t);
+    /* Stop at the TOI and restore the skin along the surface normal (into free space).
+     * Backing off along the motion by skin/|d| instead clamps to t=0 for short moves and lets
+     * the gap decay towards zero, after which every sweep starts in contact. */
+    return v3_madd(v3_madd(pos, d, h.t), h.normal, k->cfg.skin);
 }
 
 SC_INLINE sc_vec3 clip_against(sc_vec3 v, sc_vec3 n)
@@ -140,12 +141,49 @@ static void kcc_depenetrate(phys_kcc *k, const phys_voxel_src *src)
     }
 }
 
+/* Ground probe: sweep down by `probe`; walkable -> GROUNDED and snap (skin restored
+ * vertically, so a tilted rim contact does not push the capsule sideways every tick). */
+static void kcc_probe_ground(phys_kcc *k, const phys_voxel_src *src, float probe)
+{
+    const float cos_slope = cosf(k->cfg.max_slope_rad);
+    k->grounded = false;
+    sc_vec3 a, b;
+    phys_kcc_segment(&k->cfg, k->pos, &a, &b);
+    float dist = probe + k->cfg.skin;
+    phys_sweep_hit hg = phys_voxel_sweep_capsule(src, a, b, k->cfg.radius, v3(0.0f, -dist, 0.0f));
+    if (!hg.hit) { k->state = SC_CHAR_AIRBORNE; return; }
+    k->ground_normal = hg.normal;
+    k->ground_cell[0] = hg.cell.x;
+    k->ground_cell[1] = hg.cell.y;
+    k->ground_cell[2] = hg.cell.z;
+    if (hg.normal.y >= cos_slope) {
+        /* vertical gap to the surface along this column is skin / n.y for a tilted contact */
+        float drop = hg.t * dist - k->cfg.skin / hg.normal.y;
+        k->pos.y -= drop;                 /* drop < 0 lifts us back to the skin distance */
+        k->grounded = true;
+        if (k->vel.y < 0.0f) k->vel.y = 0.0f;
+        k->state = SC_CHAR_GROUNDED;
+    } else {
+        k->state = SC_CHAR_SLIDING;
+    }
+}
+
+void phys_kcc_probe_ground(phys_kcc *k, const phys_voxel_src *src)
+{
+    kcc_probe_ground(k, src, 2.0f * k->cfg.skin);
+}
+
 void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, bool jump, float dt)
 {
     SC_PROFILE_BEGIN("phys_kcc_step");
     const float cos_slope = cosf(k->cfg.max_slope_rad);
-    const bool was_grounded = k->grounded;
     bool jumped = false;
+
+    /* 0. resolve blocks placed into us; detect ground before moving when airborne (spawn,
+     *    teleport, block placed under us) so we never take an airborne slide off a ledge. */
+    kcc_depenetrate(k, src);
+    if (!k->grounded && k->vel.y <= 0.0f) kcc_probe_ground(k, src, 2.0f * k->cfg.skin);
+    const bool was_grounded = k->grounded;
 
     /* 1. velocity */
     k->vel.x = wish_vel.x;
@@ -158,10 +196,7 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
         if (k->vel.y < -k->cfg.terminal_speed) k->vel.y = -k->cfg.terminal_speed;
     }
 
-    /* 2. resolve blocks placed into us */
-    kcc_depenetrate(k, src);
-
-    /* 3. move-and-slide, with step-up */
+    /* 2. move-and-slide */
     const sc_vec3 start = k->pos;
     const sc_vec3 disp = v3_scale(k->vel, dt);
     sc_vec3 vel_plain = k->vel;
@@ -169,6 +204,10 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
     sc_vec3 pos_use = pos_plain, vel_use = vel_plain;
     k->stepped = false;
 
+    /* 3. step-up: up -> forward -> down, kept only if it lands on walkable ground further on.
+     *    Forward is at least radius + 2 skin so the capsule clears the rim and lands on the
+     *    step's top face instead of balancing on its edge (one-tick snap of <= ~0.3 m;
+     *    the camera smooths it). A wall taller than step_height gains nothing -> refused. */
     float desired = horiz_len(disp);
     if (was_grounded && !jumped && k->cfg.step_height > 0.0f && desired > 1e-6f) {
         float prog_plain = horiz_len(v3_sub(pos_plain, start));
@@ -179,9 +218,11 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
             if (raised > k->cfg.skin) {
                 sc_vec3 vel_s = k->vel;
                 vel_s.y = 0.0f;
-                sc_vec3 pos_s = kcc_slide(k, src, pos_up, v3(disp.x, 0.0f, disp.z), &vel_s, true);
+                float fwd = phys_maxf(desired, k->cfg.radius + 2.0f * k->cfg.skin);
+                sc_vec3 dir = v3_scale(v3(disp.x, 0.0f, disp.z), 1.0f / desired);
+                sc_vec3 pos_s = kcc_slide(k, src, pos_up, v3_scale(dir, fwd), &vel_s, true);
                 sc_vec3 pos_d = kcc_sweep(k, src, pos_s, v3(0.0f, -(raised + k->cfg.skin), 0.0f), &hd);
-                bool land_ok = !hd.hit || hd.normal.y >= cos_slope;
+                bool land_ok = hd.hit && hd.normal.y >= cos_slope && pos_d.y > start.y + k->cfg.skin;
                 float prog_s = horiz_len(v3_sub(pos_d, start));
                 if (land_ok && prog_s > prog_plain + 1e-4f) {
                     pos_use = pos_d;
@@ -194,31 +235,13 @@ void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, boo
     k->pos = pos_use;
     k->vel = vel_use;
 
-    /* 4. ground probe / snap */
-    k->grounded = false;
+    /* 4. ground probe / snap (longer probe while walking keeps us glued going down steps) */
     if (k->vel.y <= 1e-4f) {
         float probe = (was_grounded && !jumped) ? phys_maxf(k->cfg.ground_snap, 2.0f * k->cfg.skin)
                                                 : 2.0f * k->cfg.skin;
-        phys_sweep_hit hg;
-        sc_vec3 d = v3(0.0f, -(probe + k->cfg.skin), 0.0f);
-        sc_vec3 snapped = kcc_sweep(k, src, k->pos, d, &hg);
-        if (hg.hit) {
-            k->ground_normal = hg.normal;
-            k->ground_cell[0] = hg.cell.x;
-            k->ground_cell[1] = hg.cell.y;
-            k->ground_cell[2] = hg.cell.z;
-            if (hg.normal.y >= cos_slope) {
-                k->grounded = true;
-                k->pos = snapped;
-                k->vel.y = 0.0f;
-                k->state = SC_CHAR_GROUNDED;
-            } else {
-                k->state = SC_CHAR_SLIDING;
-            }
-        } else {
-            k->state = SC_CHAR_AIRBORNE;
-        }
+        kcc_probe_ground(k, src, probe);
     } else {
+        k->grounded = false;
         k->state = SC_CHAR_AIRBORNE;
     }
     SC_PROFILE_END();

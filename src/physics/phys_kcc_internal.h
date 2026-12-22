@@ -19,6 +19,8 @@
  *      further. A wall taller than step_height gains nothing and is refused.
  *   5. Ground probe: sweep down by the snap distance; walkable normal (n.y >= cos(max_slope))
  *      -> GROUNDED and snap to the ground; steeper -> SLIDING (gravity slides it off);
+ *      Step-up only lands when the forward probe (>= radius) reaches walkable ground, so a
+ *      step snaps up to ~radius forward in one tick (smooth it in the camera).
  *      nothing -> AIRBORNE.
  */
 #ifndef PHYS_KCC_INTERNAL_H
@@ -54,6 +56,9 @@ void phys_kcc_default_config(phys_kcc_config *cfg);
 void phys_kcc_init(phys_kcc *k, const phys_kcc_config *cfg, sc_vec3 feet);
 /* wish_vel: desired horizontal velocity (m/s, y ignored). */
 void phys_kcc_step(phys_kcc *k, const phys_voxel_src *src, sc_vec3 wish_vel, bool jump, float dt);
+
+/* Ground check without moving (call after spawn/teleport; phys_kcc_step also does it). */
+void phys_kcc_probe_ground(phys_kcc *k, const phys_voxel_src *src);
 
 /* Helpers exposed for tests: capsule segment for a feet position. */
 void phys_kcc_segment(const phys_kcc_config *cfg, sc_vec3 feet, sc_vec3 *a, sc_vec3 *b);
