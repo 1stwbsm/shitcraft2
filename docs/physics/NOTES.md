@@ -89,6 +89,10 @@ with a snapshot from jobs) plus `sc_block_get` for `SC_BF_SOLID`, cached in a 64
   `-fsanitize=float-cast-overflow`). The tree rejects such boxes the same way (SC_ASSERT in
   SC_DEBUG builds), because one NaN fat box poisons every ancestor and hides all leaves from
   queries.
+- Work cap (re-review R6): a query that would visit more than 2^20 cells (slices x per-slice
+  region) returns `invalid` / 0 and logs once. A 100 m character sweep visits about 4k cells.
+- Tree (re-review R1/R2): move/remove of `PHYS_TREE_NULL` are no-ops. A bad displacement is
+  replaced by zero, so the proxy still follows its valid box.
 - `phys_voxel_collide` reports `*truncated` (and logs once) when more manifolds exist than
   `max_out`.
 - Initial overlaps deeper than 2 mm are ignored by sweeps (`start_solid` is reported) so a stuck
